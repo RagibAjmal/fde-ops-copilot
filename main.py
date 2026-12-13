@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 import re
 from extractor import IncidentReport, extract_structured
+from middleware import rate_limit_middleware, request_logging_middleware
 
 load_dotenv()
 
@@ -23,7 +24,10 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 ALLOWED_EXTENSIONS = {".txt", ".md", ".csv"}
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
 
-app = FastAPI(title="FDE Ops Copilot", version="0.3.0")
+app = FastAPI(title="FDE Ops Copilot", version="0.4.0")
+
+app.middleware("http")(rate_limit_middleware)
+app.middleware("http")(request_logging_middleware)
 
 client = AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
 

@@ -12,6 +12,10 @@ from pydantic import BaseModel, Field
 import re
 from extractor import IncidentReport, extract_structured
 from middleware import rate_limit_middleware, request_logging_middleware
+from typing import Any
+from tools import run_tool_assistant
+from contextlib import asynccontextmanager
+from db import DB_PATH, init_db
 
 load_dotenv()
 
@@ -24,12 +28,18 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 ALLOWED_EXTENSIONS = {".txt", ".md", ".csv"}
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
 
-app = FastAPI(title="FDE Ops Copilot", version="0.4.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="FDE Ops Copilot", version="0.6.0", lifespan=lifespan)
 
 app.middleware("http")(rate_limit_middleware)
 app.middleware("http")(request_logging_middleware)
 
-client = AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
+client = AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY, max_retries=0)
 
 
 class ChatRequest(BaseModel):
@@ -58,10 +68,18 @@ class ExtractionResponse(BaseModel):
     attempts: int
     data: IncidentReport
 
+class AssistantQueryRequest(BaseModel):
+    query: str = Field(..., min_length=3, max_length=2000)
+
+
+class AssistantQueryResponse(BaseModel):
+    answer: str
+    model: str
+    tool_calls: list[dict[str, Any]]
+
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model": LLM_MODEL}
-
+    return {"status": "ok", "model": LLM_MODEL, "db_ready": DB_PATH.exists()}
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest):
@@ -190,3 +208,21 @@ async def extract_from_document(doc_id: str):
         raise HTTPException(status_code=422, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Extraction failed: {exc}")
+
+@app.post("/assistant/query", response_model=AssistantQueryResponse)
+async def assistant_query(req: AssistantQueryRequest):
+    try:
+        answer, tool_trace = await run_tool_assistant(
+            client=client,
+            model=LLM_MODEL,
+            user_query=req.query,
+        )
+        return AssistantQueryResponse(
+            answer=answer,
+            model=LLM_MODEL,
+            tool_calls=tool_trace,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Assistant failed: {exc}")

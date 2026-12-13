@@ -1,32 +1,45 @@
 import json
 import os
+import re
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
-from openai import AsyncOpenAI
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-import re
-from extractor import IncidentReport, extract_structured
-from middleware import rate_limit_middleware, request_logging_middleware
-from typing import Any
-from tools import run_tool_assistant
-from contextlib import asynccontextmanager
 from db import DB_PATH, init_db
+from extractor import IncidentReport, extract_structured
+from llm_client import LLMCallMetrics, LLMUpstreamError, ResilientLLMClient
+from middleware import rate_limit_middleware, request_logging_middleware
+from tools import run_tool_assistant
 
 load_dotenv()
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:11434/v1")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "ollama")
-LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:4b")
+LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:4b-instruct")
+LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL") or None
+LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "90"))
+LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "2"))
 
 UPLOAD_DIR = Path("uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
 ALLOWED_EXTENSIONS = {".txt", ".md", ".csv"}
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
+
+llm = ResilientLLMClient(
+    base_url=LLM_BASE_URL,
+    api_key=LLM_API_KEY,
+    primary_model=LLM_MODEL,
+    fallback_model=LLM_FALLBACK_MODEL,
+    timeout_seconds=LLM_TIMEOUT_SECONDS,
+    max_retries=LLM_MAX_RETRIES,
+)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -34,12 +47,22 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="FDE Ops Copilot", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="FDE Ops Copilot", version="0.7.0", lifespan=lifespan)
 
 app.middleware("http")(rate_limit_middleware)
 app.middleware("http")(request_logging_middleware)
 
-client = AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY, max_retries=0)
+
+@app.exception_handler(LLMUpstreamError)
+async def llm_upstream_error_handler(_: Request, exc: LLMUpstreamError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": exc.message,
+            "code": exc.code,
+            "retryable": exc.retryable,
+        },
+    )
 
 
 class ChatRequest(BaseModel):
@@ -48,7 +71,7 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
-    model: str
+    metrics: LLMCallMetrics
 
 
 class UploadResponse(BaseModel):
@@ -58,15 +81,17 @@ class UploadResponse(BaseModel):
     char_count: int
     preview: str
 
+
 class ExtractTextRequest(BaseModel):
     text: str = Field(..., min_length=10, max_length=10000)
 
 
 class ExtractionResponse(BaseModel):
     doc_id: str | None = None
-    model: str
     attempts: int
     data: IncidentReport
+    metrics: LLMCallMetrics
+
 
 class AssistantQueryRequest(BaseModel):
     query: str = Field(..., min_length=3, max_length=2000)
@@ -74,47 +99,55 @@ class AssistantQueryRequest(BaseModel):
 
 class AssistantQueryResponse(BaseModel):
     answer: str
-    model: str
     tool_calls: list[dict[str, Any]]
+    metrics: LLMCallMetrics
+
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model": LLM_MODEL, "db_ready": DB_PATH.exists()}
+    return {
+        "status": "ok",
+        "primary_model": LLM_MODEL,
+        "fallback_model": LLM_FALLBACK_MODEL,
+        "db_ready": DB_PATH.exists(),
+    }
+
+
+@app.get("/metrics")
+async def metrics():
+    return llm.get_stats()
+
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest):
-    try:
-        completion = await client.chat.completions.create(
-            model=LLM_MODEL,
-            messages=[
-                {"role": "system", "content": "You are a concise enterprise operations assistant."},
-                {"role": "user", "content": req.message},
-            ],
-        )
-        return ChatResponse(
-            reply=completion.choices[0].message.content or "",
-            model=LLM_MODEL,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"LLM call failed: {exc}")
+    completion, call_metrics = await llm.chat_completion(
+        messages=[
+            {"role": "system", "content": "You are a concise enterprise operations assistant."},
+            {"role": "user", "content": req.message},
+        ],
+        temperature=0.2,
+    )
+    return ChatResponse(
+        reply=completion.choices[0].message.content or "",
+        metrics=call_metrics,
+    )
 
 
 @app.post("/chat/stream")
 async def chat_stream(req: ChatRequest):
+    stream, model_used = await llm.chat_completion_stream(
+        messages=[
+            {"role": "system", "content": "You are a concise enterprise operations assistant."},
+            {"role": "user", "content": req.message},
+        ]
+    )
+
     async def event_generator():
         try:
-            stream = await client.chat.completions.create(
-                model=LLM_MODEL,
-                messages=[
-                    {"role": "system", "content": "You are a concise enterprise operations assistant."},
-                    {"role": "user", "content": req.message},
-                ],
-                stream=True,
-            )
             async for chunk in stream:
                 token = chunk.choices[0].delta.content
                 if token:
-                    yield f"data: {json.dumps({'token': token})}\n\n"
+                    yield f"data: {json.dumps({'token': token, 'model': model_used})}\n\n"
             yield "data: [DONE]\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'error': str(exc)})}\n\n"
@@ -160,24 +193,22 @@ async def upload_document(file: UploadFile = File(...)):
         preview=text[:200],
     )
 
+
 @app.post("/extract", response_model=ExtractionResponse)
 async def extract_from_text(req: ExtractTextRequest):
     try:
-        report, attempts = await extract_structured(
-            client=client,
-            model=LLM_MODEL,
+        report, attempts, call_metrics = await extract_structured(
+            llm=llm,
             text=req.text,
             schema_cls=IncidentReport,
         )
         return ExtractionResponse(
-            model=LLM_MODEL,
             attempts=attempts,
             data=report,
+            metrics=call_metrics,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Extraction failed: {exc}")
 
 
 @app.post("/documents/{doc_id}/extract", response_model=ExtractionResponse)
@@ -192,37 +223,32 @@ async def extract_from_document(doc_id: str):
     text = matches[0].read_text(encoding="utf-8")
 
     try:
-        report, attempts = await extract_structured(
-            client=client,
-            model=LLM_MODEL,
+        report, attempts, call_metrics = await extract_structured(
+            llm=llm,
             text=text,
             schema_cls=IncidentReport,
         )
         return ExtractionResponse(
             doc_id=doc_id,
-            model=LLM_MODEL,
             attempts=attempts,
             data=report,
+            metrics=call_metrics,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Extraction failed: {exc}")
+
 
 @app.post("/assistant/query", response_model=AssistantQueryResponse)
 async def assistant_query(req: AssistantQueryRequest):
     try:
-        answer, tool_trace = await run_tool_assistant(
-            client=client,
-            model=LLM_MODEL,
+        answer, tool_trace, call_metrics = await run_tool_assistant(
+            llm=llm,
             user_query=req.query,
         )
         return AssistantQueryResponse(
             answer=answer,
-            model=LLM_MODEL,
             tool_calls=tool_trace,
+            metrics=call_metrics,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=504, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Assistant failed: {exc}")

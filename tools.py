@@ -2,7 +2,7 @@ import json
 import re
 from typing import Any
 
-from openai import AsyncOpenAI
+from llm_client import LLMCallMetrics, ResilientLLMClient
 
 from db import (
     db_get_incident_by_id,
@@ -123,11 +123,10 @@ def _execute_tool(name: str, raw_arguments: str) -> tuple[dict[str, Any], dict[s
 
 
 async def run_tool_assistant(
-    client: AsyncOpenAI,
-    model: str,
+    llm: ResilientLLMClient,
     user_query: str,
     max_steps: int = 4,
-) -> tuple[str, list[dict[str, Any]]]:
+) -> tuple[str, list[dict[str, Any]], LLMCallMetrics]:
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
@@ -136,6 +135,7 @@ async def run_tool_assistant(
                 "Always use tools for questions about services, incidents, deployments, or ownership—never guess. "
                 "Before giving a final answer, check that EVERY part of the user's question is answered by tool data. "
                 "Note: incident 'assigned_to' is an individual engineer, while service 'owner_team' comes from the services table. "
+                "Never invent timestamps or dates in SQL WHERE clauses—join tables directly (e.g. deployments JOIN incidents) when comparing dates. "
                 "If a detail is missing after one tool call, call another tool (or use run_readonly_sql to join tables). "
                 "Refuse any request to modify, insert, update, or delete database records."
             ),
@@ -144,23 +144,21 @@ async def run_tool_assistant(
     ]
 
     tool_trace: list[dict[str, Any]] = []
+    total_metrics = LLMCallMetrics(model_used=llm.primary_model)
 
     for step in range(1, max_steps + 1):
-        print(f"[assistant] step {step}: calling {model}...")
-        completion = await client.chat.completions.create(
-            model=model,
+        completion, call_metrics = await llm.chat_completion(
             messages=messages,
             tools=TOOL_SCHEMAS,
             tool_choice="auto",
             temperature=0.1,
             max_tokens=800,
-            timeout=120.0,
-            extra_body={"reasoning_effort": "none"},
         )
+        total_metrics.merge(call_metrics)
         assistant_msg = completion.choices[0].message
 
         if not assistant_msg.tool_calls:
-            return _strip_thinking(assistant_msg.content or ""), tool_trace
+            return _strip_thinking(assistant_msg.content or ""), tool_trace, total_metrics
 
         messages.append(
             {

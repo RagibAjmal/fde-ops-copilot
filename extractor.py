@@ -2,8 +2,9 @@ import json
 import re
 from typing import Literal, TypeVar
 
-from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, ValidationError
+
+from llm_client import LLMCallMetrics, ResilientLLMClient
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -22,17 +23,18 @@ class IncidentReport(BaseModel):
 
 def _strip_code_fences(raw: str) -> str:
     cleaned = raw.strip()
+    if "</think>" in cleaned:
+        cleaned = cleaned.split("</think>", 1)[1].strip()
     match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
     return match.group(1).strip() if match else cleaned
 
 
 async def extract_structured(
-    client: AsyncOpenAI,
-    model: str,
+    llm: ResilientLLMClient,
     text: str,
     schema_cls: type[T],
     max_attempts: int = 3,
-) -> tuple[T, int]:
+) -> tuple[T, int, LLMCallMetrics]:
     schema_json = json.dumps(schema_cls.model_json_schema(), indent=2)
     messages = [
         {
@@ -48,23 +50,24 @@ async def extract_structured(
         {"role": "user", "content": text},
     ]
 
+    total_metrics = LLMCallMetrics(model_used=llm.primary_model)
     last_error = ""
+
     for attempt in range(1, max_attempts + 1):
-        completion = await client.chat.completions.create(
-            model=model,
+        completion, call_metrics = await llm.chat_completion(
+            messages=messages,
             temperature=0.1,
             max_tokens=800,
-            timeout=60.0,
             response_format={"type": "json_object"},
-            extra_body={"reasoning_effort": "none"},
-            messages=messages,
         )
+        total_metrics.merge(call_metrics)
+
         raw_output = completion.choices[0].message.content or ""
         cleaned = _strip_code_fences(raw_output)
 
         try:
             parsed = schema_cls.model_validate_json(cleaned)
-            return parsed, attempt
+            return parsed, attempt, total_metrics
         except ValidationError as exc:
             last_error = str(exc)
             messages.append({"role": "assistant", "content": raw_output})

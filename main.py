@@ -16,6 +16,7 @@ from extractor import IncidentReport, extract_structured
 from llm_client import LLMCallMetrics, LLMUpstreamError, ResilientLLMClient
 from middleware import rate_limit_middleware, request_logging_middleware
 from tools import run_tool_assistant
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 load_dotenv()
 
@@ -30,6 +31,8 @@ UPLOAD_DIR = Path("uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
 ALLOWED_EXTENSIONS = {".txt", ".md", ".csv"}
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
+
+STATIC_DIR = Path("static")
 
 llm = ResilientLLMClient(
     base_url=LLM_BASE_URL,
@@ -47,7 +50,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="FDE Ops Copilot", version="0.7.0", lifespan=lifespan)
+app = FastAPI(title="FDE Ops Copilot", version="0.8.0", lifespan=lifespan)
 
 app.middleware("http")(rate_limit_middleware)
 app.middleware("http")(request_logging_middleware)
@@ -102,6 +105,9 @@ class AssistantQueryResponse(BaseModel):
     tool_calls: list[dict[str, Any]]
     metrics: LLMCallMetrics
 
+@app.get("/", include_in_schema=False)
+async def serve_ui():
+    return FileResponse(STATIC_DIR / "index.html")
 
 @app.get("/health")
 async def health():

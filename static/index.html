@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FDE Ops Copilot</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #0b1220;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 14px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--err); }
+    .telemetry { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+    .pill {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+    }
+    .pill strong { color: var(--text); }
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 20px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+    }
+    .tabs { display: flex; gap: 8px; }
+    .tab {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .tab.active {
+      background: var(--accent);
+      color: #0f172a;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .samples { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--accent); }
+    main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      max-width: 960px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .msg {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg.user { background: #172554; border-color: #1d4ed8; align-self: flex-end; max-width: 80%; }
+    .msg.assistant { background: var(--panel); align-self: flex-start; width: 100%; }
+    .msg.error { background: #450a0a; border-color: var(--err); color: #fecaca; }
+    .meta {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    details.trace {
+      margin-top: 10px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+    details.trace summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+    pre.code {
+      margin: 8px 0 0;
+      padding: 8px;
+      background: #020617;
+      border-radius: 6px;
+      overflow-x: auto;
+      color: #cbd5e1;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+    }
+    footer {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 12px 20px;
+    }
+    form {
+      max-width: 960px;
+      margin: 0 auto;
+      display: flex;
+      gap: 10px;
+    }
+    input[type="text"] {
+      flex: 1;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    input[type="text"]:focus { outline: none; border-color: var(--accent); }
+    button.send {
+      background: var(--accent);
+      color: #0f172a;
+      border: none;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.send:disabled { opacity: 0.5; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span id="healthDot" class="dot"></span>
+      <span>FDE Ops Copilot</span>
+      <span id="modelTag" class="pill">loading...</span>
+    </div>
+    <div class="telemetry">
+      <span class="pill">Calls: <strong id="mCalls">0</strong></span>
+      <span class="pill">Tokens: <strong id="mTokens">0</strong></span>
+      <span class="pill">Retries: <strong id="mRetries">0</strong></span>
+      <span class="pill">Fallbacks: <strong id="mFallbacks">0</strong></span>
+      <span class="pill">Avg Latency: <strong id="mLatency">0 ms</strong></span>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="tabs">
+      <button id="tabAssistant" class="tab active" type="button">Ops Assistant (Tools + SQL)</button>
+      <button id="tabStream" class="tab" type="button">Streaming Chat (SSE)</button>
+    </div>
+    <div class="samples">
+      <button class="chip" type="button" data-q="Were there any deployments on redis-cache-eu right before INC-102 started?">Deployments vs INC-102</button>
+      <button class="chip" type="button" data-q="Which critical incidents are open right now, and who owns the affected service?">Critical + Owner</button>
+      <button class="chip" type="button" data-q="How many open incidents affect services in eu-west-1?">EU-West-1 Count</button>
+      <button class="chip" type="button" data-q="Explain what a circuit breaker does in microservices in 3 short bullets.">Stream Demo</button>
+    </div>
+  </div>
+
+  <main id="chatLog">
+    <div class="msg assistant">Ready. Use <strong>Ops Assistant</strong> to query live services, incidents, and deployments with full tool traces, or switch to <strong>Streaming Chat</strong> to watch live SSE token streaming.</div>
+  </main>
+
+  <footer>
+    <form id="chatForm">
+      <input id="queryInput" type="text" placeholder="Ask about services, incidents, deployments, or general ops..." autocomplete="off" required />
+      <button id="sendBtn" class="send" type="submit">Send</button>
+    </form>
+  </footer>
+
+  <script>
+    let mode = "assistant"; // "assistant" | "stream"
+
+    const chatLog = document.getElementById("chatLog");
+    const chatForm = document.getElementById("chatForm");
+    const queryInput = document.getElementById("queryInput");
+    const sendBtn = document.getElementById("sendBtn");
+    const tabAssistant = document.getElementById("tabAssistant");
+    const tabStream = document.getElementById("tabStream");
+
+    function setMode(nextMode) {
+      mode = nextMode;
+      tabAssistant.classList.toggle("active", mode === "assistant");
+      tabStream.classList.toggle("active", mode === "stream");
+    }
+
+    tabAssistant.addEventListener("click", () => setMode("assistant"));
+    tabStream.addEventListener("click", () => setMode("stream"));
+
+    document.querySelectorAll(".chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const q = btn.dataset.q;
+        if (btn.textContent === "Stream Demo") setMode("stream");
+        else setMode("assistant");
+        queryInput.value = q;
+        chatForm.requestSubmit();
+      });
+    });
+
+    async function refreshTelemetry() {
+      try {
+        const [healthRes, metricsRes] = await Promise.all([
+          fetch("/health"),
+          fetch("/metrics"),
+        ]);
+        if (healthRes.ok) {
+          const h = await healthRes.json();
+          document.getElementById("healthDot").className = "dot ok";
+          document.getElementById("modelTag").textContent = `${h.primary_model} (db: ${h.db_ready ? "ok" : "down"})`;
+        }
+        if (metricsRes.ok) {
+          const m = await metricsRes.json();
+          document.getElementById("mCalls").textContent = m.total_calls;
+          document.getElementById("mTokens").textContent = m.total_tokens;
+          document.getElementById("mRetries").textContent = m.total_retries;
+          document.getElementById("mFallbacks").textContent = m.fallback_triggers;
+          document.getElementById("mLatency").textContent = `${m.avg_latency_ms} ms`;
+        }
+      } catch {
+        document.getElementById("healthDot").className = "dot err";
+        document.getElementById("modelTag").textContent = "API unreachable";
+      }
+    }
+
+    function appendMessage(role, text = "") {
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      chatLog.appendChild(div);
+      chatLog.scrollTop = chatLog.scrollHeight;
+      return div;
+    }
+
+    async function runAssistant(query) {
+      const bubble = appendMessage("assistant", "Running tools and querying ops DB...");
+      const res = await fetch("/assistant/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query }),
+      });
+
+      const payload = await res.json();
+      if (!res.ok) {
+        bubble.className = "msg error";
+        bubble.textContent = `HTTP ${res.status}: ${payload.error || payload.detail || "Request failed"}`;
+        return;
+      }
+
+      bubble.textContent = payload.answer || "(empty response)";
+
+      if (payload.tool_calls && payload.tool_calls.length > 0) {
+        const details = document.createElement("details");
+        details.className = "trace";
+        const summary = document.createElement("summary");
+        summary.textContent = `Tool Trace (${payload.tool_calls.length} call${payload.tool_calls.length > 1 ? "s" : ""})`;
+        const pre = document.createElement("pre");
+        pre.className = "code";
+        pre.textContent = JSON.stringify(payload.tool_calls, null, 2);
+        details.appendChild(summary);
+        details.appendChild(pre);
+        bubble.appendChild(details);
+      }
+
+      if (payload.metrics) {
+        const m = payload.metrics;
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = `Model: ${m.model_used} | Fallback: ${m.used_fallback} | LLM Calls: ${m.llm_calls} | Tokens: ${m.total_tokens} | Latency: ${m.llm_latency_ms} ms`;
+        bubble.appendChild(meta);
+      }
+    }
+
+    async function runStream(message) {
+      const bubble = appendMessage("assistant", "");
+      const start = performance.now();
+      let modelUsed = "";
+
+      const res = await fetch("/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message }),
+      });
+
+      if (!res.ok || !res.body) {
+        bubble.className = "msg error";
+        bubble.textContent = `HTTP ${res.status}: Streaming request failed`;
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const events = buffer.split("\n\n");
+        buffer = events.pop() || "";
+
+        for (const evt of events) {
+          const line = evt.trim();
+          if (!line.startsWith("data: ")) continue;
+          const raw = line.slice(6);
+          if (raw === "[DONE]") continue;
+          const parsed = JSON.parse(raw);
+          if (parsed.error) {
+            bubble.className = "msg error";
+            bubble.textContent = `Stream error: ${parsed.error}`;
+            return;
+          }
+          if (parsed.model) modelUsed = parsed.model;
+          if (parsed.token) {
+            bubble.textContent += parsed.token;
+            chatLog.scrollTop = chatLog.scrollHeight;
+          }
+        }
+      }
+
+      const elapsed = Math.round(performance.now() - start);
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = `Mode: SSE Stream | Model: ${modelUsed || "unknown"} | Total Time: ${elapsed} ms`;
+      bubble.appendChild(meta);
+    }
+
+    chatForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = queryInput.value.trim();
+      if (!text) return;
+
+      appendMessage("user", text);
+      queryInput.value = "";
+      sendBtn.disabled = true;
+
+      try {
+        if (mode === "assistant") {
+          await runAssistant(text);
+        } else {
+          await runStream(text);
+        }
+      } catch (err) {
+        appendMessage("error", `Network error: ${err.message}`);
+      } finally {
+        sendBtn.disabled = false;
+        queryInput.focus();
+        chatLog.scrollTop = chatLog.scrollHeight;
+        refreshTelemetry();
+      }
+    });
+
+    refreshTelemetry();
+  </script>
+</body>
+</html>

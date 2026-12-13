@@ -9,6 +9,9 @@ from fastapi.responses import StreamingResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
+import re
+from extractor import IncidentReport, extract_structured
+
 load_dotenv()
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:11434/v1")
@@ -20,7 +23,7 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 ALLOWED_EXTENSIONS = {".txt", ".md", ".csv"}
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
 
-app = FastAPI(title="FDE Ops Copilot", version="0.2.0")
+app = FastAPI(title="FDE Ops Copilot", version="0.3.0")
 
 client = AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
 
@@ -41,6 +44,15 @@ class UploadResponse(BaseModel):
     char_count: int
     preview: str
 
+class ExtractTextRequest(BaseModel):
+    text: str = Field(..., min_length=10, max_length=10000)
+
+
+class ExtractionResponse(BaseModel):
+    doc_id: str | None = None
+    model: str
+    attempts: int
+    data: IncidentReport
 
 @app.get("/health")
 async def health():
@@ -125,3 +137,52 @@ async def upload_document(file: UploadFile = File(...)):
         char_count=len(text),
         preview=text[:200],
     )
+
+@app.post("/extract", response_model=ExtractionResponse)
+async def extract_from_text(req: ExtractTextRequest):
+    try:
+        report, attempts = await extract_structured(
+            client=client,
+            model=LLM_MODEL,
+            text=req.text,
+            schema_cls=IncidentReport,
+        )
+        return ExtractionResponse(
+            model=LLM_MODEL,
+            attempts=attempts,
+            data=report,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Extraction failed: {exc}")
+
+
+@app.post("/documents/{doc_id}/extract", response_model=ExtractionResponse)
+async def extract_from_document(doc_id: str):
+    if not re.fullmatch(r"[a-f0-9]{8}", doc_id):
+        raise HTTPException(status_code=400, detail="Invalid document ID format.")
+
+    matches = list(UPLOAD_DIR.glob(f"{doc_id}_*"))
+    if not matches:
+        raise HTTPException(status_code=404, detail=f"Document '{doc_id}' not found.")
+
+    text = matches[0].read_text(encoding="utf-8")
+
+    try:
+        report, attempts = await extract_structured(
+            client=client,
+            model=LLM_MODEL,
+            text=text,
+            schema_cls=IncidentReport,
+        )
+        return ExtractionResponse(
+            doc_id=doc_id,
+            model=LLM_MODEL,
+            attempts=attempts,
+            data=report,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Extraction failed: {exc}")

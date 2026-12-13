@@ -1,0 +1,84 @@
+import json
+import re
+from typing import Literal, TypeVar
+
+from openai import AsyncOpenAI
+from pydantic import BaseModel, Field, ValidationError
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class IncidentReport(BaseModel):
+    title: str = Field(..., min_length=3, max_length=120)
+    severity: Literal["low", "medium", "high", "critical"]
+    category: Literal["infrastructure", "security", "billing", "application", "other"]
+    affected_systems: list[str] = Field(default_factory=list)
+    action_items: list[str] = Field(..., min_length=1)
+    summary: str = Field(..., min_length=10, max_length=500)
+    needs_human_review: bool = Field(
+        description="Set to true if key facts are missing, contradictory, or ambiguous."
+    )
+
+
+def _strip_code_fences(raw: str) -> str:
+    cleaned = raw.strip()
+    match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
+    return match.group(1).strip() if match else cleaned
+
+
+async def extract_structured(
+    client: AsyncOpenAI,
+    model: str,
+    text: str,
+    schema_cls: type[T],
+    max_attempts: int = 3,
+) -> tuple[T, int]:
+    schema_json = json.dumps(schema_cls.model_json_schema(), indent=2)
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a strict enterprise data extraction engine. "
+                "Return ONLY a single valid JSON object matching the JSON Schema below. "
+                "Do not invent facts not present in the input text. "
+                "If required details are missing or unclear, set needs_human_review to true.\n\n"
+                f"JSON Schema:\n{schema_json}"
+            ),
+        },
+        {"role": "user", "content": text},
+    ]
+
+    last_error = ""
+    for attempt in range(1, max_attempts + 1):
+        completion = await client.chat.completions.create(
+            model=model,
+            temperature=0.1,
+            max_tokens=800,
+            timeout=60.0,
+            response_format={"type": "json_object"},
+            extra_body={"reasoning_effort": "none"},
+            messages=messages,
+        )
+        raw_output = completion.choices[0].message.content or ""
+        cleaned = _strip_code_fences(raw_output)
+
+        try:
+            parsed = schema_cls.model_validate_json(cleaned)
+            return parsed, attempt
+        except ValidationError as exc:
+            last_error = str(exc)
+            messages.append({"role": "assistant", "content": raw_output})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "Your previous JSON failed schema validation:\n"
+                        f"{last_error}\n\n"
+                        "Fix all errors and return ONLY the corrected JSON object."
+                    ),
+                }
+            )
+
+    raise ValueError(
+        f"Failed to extract valid {schema_cls.__name__} after {max_attempts} attempts: {last_error}"
+    )

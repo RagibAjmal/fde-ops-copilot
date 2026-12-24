@@ -4,12 +4,14 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from embeddings import LocalEmbeddingClient
 from vector_store import QdrantVectorStore, VectorSearchHit
+
+from hybrid_search import BM25Index, reciprocal_rank_fusion
 
 RAG_SYSTEM_PROMPT = """You are FDE Ops Copilot answering questions strictly from retrieved document excerpts.
 
@@ -42,6 +44,10 @@ class RAGQueryRequest(BaseModel):
         default=False,
         description="Include full retrieved chunk texts for debugging.",
     )
+    search_mode: Literal["hybrid", "vector", "bm25"] = Field(
+        default="hybrid",
+        description="Retrieval strategy: 'hybrid' (Vector + BM25 RRF), 'vector', or 'bm25'.",
+    )
 
 
 class RAGCitation(BaseModel):
@@ -52,6 +58,7 @@ class RAGCitation(BaseModel):
     chunk_id: str
     score: float
     snippet: str
+    matched_by: list[str] = Field(default_factory=list)
 
 
 class RAGQueryResponse(BaseModel):
@@ -67,6 +74,7 @@ class RAGQueryResponse(BaseModel):
     llm_latency_ms: float
     total_latency_ms: float
     retrieved_chunks: list[VectorSearchHit] | None = None
+    search_mode: str = "hybrid"
 
 
 # Signature expected for the LLM callback passed from main.py
@@ -136,23 +144,66 @@ async def run_rag_query(
     embed_client: LocalEmbeddingClient,
     vector_store: QdrantVectorStore,
     llm_generate: LLMGenerateFn,
+    bm25_index: BM25Index | None = None,
 ) -> RAGQueryResponse:
     """Full Retrieve -> Ground -> Generate -> Verify Citation RAG pipeline."""
     t_total = time.perf_counter()
 
-    # 1. Embed query
-    t_embed = time.perf_counter()
-    query_vector = await embed_client.embed_query(req.query)
-    embed_ms = round((time.perf_counter() - t_embed) * 1000.0, 2)
+    embed_ms = 0.0
+    vector_hits: list[VectorSearchHit] = []
+    bm25_hits: list[VectorSearchHit] = []
+    matched_by_map: dict[str, list[str]] = {}
 
-    # 2. Vector search in embedded Qdrant
+    # 1. Embed query (skip when running pure lexical bm25 mode)
+    if req.search_mode in ("hybrid", "vector"):
+        t_embed = time.perf_counter()
+        query_vector = await embed_client.embed_query(req.query)
+        embed_ms = round((time.perf_counter() - t_embed) * 1000.0, 2)
+    else:
+        query_vector = None
+
+# 2. Retrieve according to search_mode
     t_search = time.perf_counter()
-    hits = vector_store.search(
-        query_vector,
-        top_k=req.top_k,
-        doc_id=req.doc_id,
-        score_threshold=req.score_threshold,
-    )
+    candidate_k = max(req.top_k * 2, 10)
+
+    if req.search_mode in ("hybrid", "vector") and query_vector is not None:
+        vector_hits = vector_store.search(
+            query_vector,
+            top_k=candidate_k if req.search_mode == "hybrid" else req.top_k,
+            doc_id=req.doc_id,
+            score_threshold=req.score_threshold,
+        )
+
+    if req.search_mode in ("hybrid", "bm25") and bm25_index is not None:
+        bm25_hits = bm25_index.search(
+            req.query,
+            top_k=candidate_k if req.search_mode == "hybrid" else req.top_k,
+            doc_id=req.doc_id,
+        )
+
+    if req.search_mode == "hybrid":
+        fused = reciprocal_rank_fusion(vector_hits, bm25_hits, top_k=req.top_k)
+        hits = [
+            VectorSearchHit(
+                rank=f.rank,
+                score=f.rrf_score,
+                chunk_id=f.chunk_id,
+                doc_id=f.doc_id,
+                filename=f.filename,
+                page_number=f.page_number,
+                chunk_index=f.chunk_index,
+                text=f.text,
+            )
+            for f in fused
+        ]
+        matched_by_map = {f.chunk_id: f.matched_by for f in fused}
+    elif req.search_mode == "bm25":
+        hits = bm25_hits[: req.top_k]
+        matched_by_map = {h.chunk_id: ["bm25"] for h in hits}
+    else:
+        hits = vector_hits[: req.top_k]
+        matched_by_map = {h.chunk_id: ["vector"] for h in hits}
+
     search_ms = round((time.perf_counter() - t_search) * 1000.0, 2)
 
     # 3. Fast-path refusal: zero relevant hits -> skip LLM completely

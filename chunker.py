@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
 
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel, Field
 
-# Fixed namespace for deterministic Qdrant-compatible chunk UUIDs
 CHUNK_UUID_NAMESPACE = uuid.UUID("6f9619ff-8b86-d011-b42d-00cf4fc964ff")
+
+# Fixes pypdf line-wrap hyphens like "per‑\ncent" -> "percent" before splitting
+_PDF_LINEBREAK_HYPHEN_RE = re.compile(r"([A-Za-z])[\-\u2010\u2011\u00ad]\s*\n\s*([a-z])")
 
 
 class TextChunk(BaseModel):
@@ -35,93 +39,18 @@ class ChunkingResult(BaseModel):
 
 
 def make_chunk_id(doc_id: str, page_number: int, chunk_index: int) -> str:
-    """Deterministic UUID5 so Day 11 Qdrant upserts are idempotent."""
-    key = f"{doc_id}:p{page_number}:c{chunk_index}"
-    return str(uuid.uuid5(CHUNK_UUID_NAMESPACE, key))
+    """Deterministic UUID5 so Qdrant upserts remain idempotent."""
+    return str(uuid.uuid5(CHUNK_UUID_NAMESPACE, f"{doc_id}:p{page_number}:c{chunk_index}"))
 
 
-def _find_split_point(text: str, start: int, hard_end: int) -> int:
-    """Find the cleanest split boundary in the second half of [start, hard_end]."""
-    min_split = start + int((hard_end - start) * 0.5)
-    window = text[min_split:hard_end]
-
-    # 1. Paragraph break
-    idx = window.rfind("\n\n")
-    if idx != -1:
-        return min_split + idx + 2
-
-    # 2. Line break (preserves CSV rows and Markdown bullets)
-    idx = window.rfind("\n")
-    if idx != -1:
-        return min_split + idx + 1
-
-    # 3. Sentence boundary
-    best_sent = -1
-    for sep in (". ", "? ", "! "):
-        pos = window.rfind(sep)
-        if pos > best_sent:
-            best_sent = pos
-    if best_sent != -1:
-        return min_split + best_sent + 1  # keep punctuation with current chunk
-
-    # 4. Word boundary
-    idx = window.rfind(" ")
-    if idx != -1:
-        return min_split + idx
-
-    # 5. Hard fallback (unbroken strings like stack traces or tokens)
-    return hard_end
-
-
-def split_page_text(
-    text: str,
-    chunk_size: int = 1000,
-    chunk_overlap: int = 150,
-) -> list[tuple[int, int, str]]:
-    """Split a single page into overlapping (char_start, char_end, chunk_text) tuples."""
-    if chunk_size < 100:
-        raise ValueError("chunk_size must be at least 100 characters.")
-    if chunk_overlap < 0 or chunk_overlap >= chunk_size:
-        raise ValueError("chunk_overlap must be >= 0 and less than chunk_size.")
-
+def normalize_page_text(text: str) -> str:
+    """Normalize line endings and repair PDF line-break hyphenated words."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    n = len(normalized)
-    if not normalized.strip():
-        return []
-
-    spans: list[tuple[int, int, str]] = []
-    cursor = 0
-
-    while cursor < n:
-        hard_end = min(cursor + chunk_size, n)
-        end = n if hard_end == n else _find_split_point(normalized, cursor, hard_end)
-
-        raw = normalized[cursor:end]
-        cleaned = raw.strip()
-        if cleaned:
-            leading_ws = len(raw) - len(raw.lstrip())
-            trailing_ws = len(raw) - len(raw.rstrip())
-            spans.append((cursor + leading_ws, end - trailing_ws, cleaned))
-
-        if end >= n:
-            break
-
-        next_cursor = max(end - chunk_overlap, cursor + 1)
-        # Snap overlap start forward to a word boundary so chunks don't start mid-word
-        if 0 < next_cursor < end and not normalized[next_cursor - 1].isspace():
-            space_pos = normalized.find(" ", next_cursor, end)
-            if space_pos != -1 and space_pos + 1 < end:
-                next_cursor = space_pos + 1
-
-        cursor = next_cursor
-
-    return spans
+    return _PDF_LINEBREAK_HYPHEN_RE.sub(r"\1\2", normalized)
 
 
 def _get_field(obj: Any, name: str, default: Any = None) -> Any:
-    if isinstance(obj, dict):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
+    return obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
 
 
 def chunk_parsed_document(
@@ -133,9 +62,14 @@ def chunk_parsed_document(
     extra_metadata: dict[str, Any] | None = None,
 ) -> ChunkingResult:
     """
-    Convert a ParsedDocument (Pydantic model or parsed sidecar dict) into TextChunks.
-    Compatible with doc_parser.ParsedDocument and uploads/{doc_id}.parsed.json.
+    Production chunker powered by langchain-text-splitters.
+    Preserves per-page boundaries for accurate [filename, Page X] citations.
     """
+    if chunk_size < 100:
+        raise ValueError("chunk_size must be at least 100 characters.")
+    if chunk_overlap < 0 or chunk_overlap >= chunk_size:
+        raise ValueError("chunk_overlap must be >= 0 and less than chunk_size.")
+
     resolved_doc_id = doc_id or _get_field(parsed_doc, "doc_id")
     if not resolved_doc_id:
         raise ValueError("doc_id is required when not present on parsed_doc.")
@@ -144,20 +78,32 @@ def chunk_parsed_document(
     file_type = _get_field(parsed_doc, "file_type") or _get_field(parsed_doc, "extension") or ""
     pages = _get_field(parsed_doc, "pages", []) or []
 
+    # Production recursive splitter: tries ["\n\n", "\n", " ", ""] in order
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        length_function=len,
+        add_start_index=True,
+    )
+
     chunks: list[TextChunk] = []
     global_idx = 0
 
     for page in pages:
         page_num = int(_get_field(page, "page_number", 1))
-        page_text = _get_field(page, "text", "") or ""
+        page_text = normalize_page_text(_get_field(page, "text", "") or "")
+        if not page_text.strip():
+            continue
 
-        page_spans = split_page_text(
-            page_text,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
+        lc_docs = splitter.create_documents([page_text])
+        for lc_doc in lc_docs:
+            chunk_text = lc_doc.page_content.strip()
+            if not chunk_text:
+                continue
 
-        for char_start, char_end, chunk_text in page_spans:
+            char_start = max(0, int(lc_doc.metadata.get("start_index", 0)))
+            char_end = char_start + len(chunk_text)
+
             meta = {
                 "doc_id": resolved_doc_id,
                 "filename": filename,
@@ -186,9 +132,7 @@ def chunk_parsed_document(
             global_idx += 1
 
     avg_chars = (
-        round(sum(c.char_count for c in chunks) / len(chunks), 1)
-        if chunks
-        else 0.0
+        round(sum(c.char_count for c in chunks) / len(chunks), 1) if chunks else 0.0
     )
 
     return ChunkingResult(

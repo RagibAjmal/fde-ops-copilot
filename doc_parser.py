@@ -55,11 +55,31 @@ def _parse_pdf(raw_bytes: bytes) -> tuple[list[ParsedPage], list[str]]:
         )
     return pages, warnings
 
+def _detect_csv_delimiter(sample: str) -> str:
+    """Detect common delimiters (comma, tab, semicolon, pipe) with comma fallback."""
+    try:
+        dialect = csv.Sniffer().sniff(sample[:4096], delimiters=",\t;|")
+        return dialect.delimiter
+    except csv.Error:
+        # Fallback heuristic on first line if Sniffer fails on tiny 1-2 row files
+        first_line = sample.splitlines()[0] if sample.splitlines() else ""
+        for delim in ("\t", ",", ";", "|"):
+            if delim in first_line:
+                return delim
+        return ","
 
 def _parse_csv(raw_bytes: bytes) -> tuple[list[ParsedPage], list[str]]:
     # utf-8-sig automatically strips the UTF-8 BOM that Excel adds on Windows
-    decoded = raw_bytes.decode("utf-8-sig")
-    reader = csv.DictReader(io.StringIO(decoded))
+    raw_text = raw_bytes.decode("utf-8-sig")
+    delimiter = _detect_csv_delimiter(raw_text)
+    reader = csv.DictReader(io.StringIO(raw_text), delimiter=delimiter)
+
+    # Clean column headers
+    if reader.fieldnames:
+        reader.fieldnames = [h.strip() for h in reader.fieldnames if h is not None]
+
+    # When formatting each row, skip empty rows and strip values:
+    # pairs = [f"{k}: {(v or '').strip()}" for k, v in row.items() if k]
 
     if not reader.fieldnames:
         raise ValueError("CSV file is missing a header row.")

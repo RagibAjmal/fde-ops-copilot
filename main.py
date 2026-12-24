@@ -36,6 +36,7 @@ from embeddings import (
 
 from vector_store import QdrantVectorStore, VectorSearchHit
 from rag import RAGQueryRequest, RAGQueryResponse, run_rag_query
+from hybrid_search import BM25Index, HybridSearchHit, reciprocal_rank_fusion
 
 load_dotenv()
 
@@ -58,6 +59,8 @@ embed_client = LocalEmbeddingClient()
 
 vector_store = QdrantVectorStore()
 
+bm25_index = BM25Index()
+
 llm = ResilientLLMClient(
     base_url=LLM_BASE_URL,
     api_key=LLM_API_KEY,
@@ -71,6 +74,7 @@ llm = ResilientLLMClient(
 async def lifespan(app: FastAPI):
     init_db()
     vector_store.init()
+    bm25_index.refresh_from_vector_store(vector_store)
     try:
         yield
     finally:
@@ -240,6 +244,7 @@ async def _index_single_doc(
 
     t1 = time.perf_counter()
     result = vector_store.upsert_chunks(chunked.chunks, vectors, replace_doc=True)
+    bm25_index.refresh_from_vector_store(vector_store)
     upsert_ms = round((time.perf_counter() - t1) * 1000.0, 2)
 
     return IndexDocumentResponse(
@@ -567,6 +572,7 @@ async def get_vector_store_stats():
 async def delete_document_index(doc_id: str):
     """Remove a document's vectors from Qdrant (keeps raw file in uploads/)."""
     deleted = vector_store.delete_document(doc_id)
+    bm25_index.refresh_from_vector_store(vector_store)
     if deleted == 0:
         raise HTTPException(
             status_code=404,
@@ -659,4 +665,93 @@ async def rag_query(req: RAGQueryRequest):
         embed_client=embed_client,
         vector_store=vector_store,
         llm_generate=_rag_llm_generate,
+        bm25_index=bm25_index,
+    )
+
+class BM25SearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+    top_k: int = Field(default=5, ge=1, le=20)
+    doc_id: str | None = None
+
+
+class HybridSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+    top_k: int = Field(default=5, ge=1, le=20)
+    doc_id: str | None = None
+    score_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
+    rrf_k: int = Field(default=60, ge=1, le=200)
+    vector_weight: float = Field(default=1.0, ge=0.0, le=5.0)
+    bm25_weight: float = Field(default=1.0, ge=0.0, le=5.0)
+
+
+class HybridSearchResponse(BaseModel):
+    query: str
+    top_k: int
+    vector_candidates: int
+    bm25_candidates: int
+    embed_latency_ms: float
+    search_latency_ms: float
+    total_hits: int
+    hits: list[HybridSearchHit]
+
+
+@app.post("/search/bm25", tags=["RAG Vector Store"])
+async def search_bm25(req: BM25SearchRequest):
+    """Pure-Python lexical Okapi BM25 search (0 ms embedding overhead)."""
+    t0 = time.perf_counter()
+    hits = bm25_index.search(req.query, top_k=req.top_k, doc_id=req.doc_id)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return {
+        "query": req.query,
+        "indexed_chunks": bm25_index.doc_count,
+        "vocab_size": bm25_index.vocab_size,
+        "search_latency_ms": elapsed_ms,
+        "total_hits": len(hits),
+        "hits": hits,
+    }
+
+
+@app.post(
+    "/search/hybrid",
+    response_model=HybridSearchResponse,
+    tags=["RAG Vector Store"],
+)
+async def search_hybrid(req: HybridSearchRequest):
+    """Combine Qdrant semantic vector search + BM25 lexical search via RRF."""
+    t_embed = time.perf_counter()
+    query_vector = await embed_client.embed_query(req.query)
+    embed_ms = round((time.perf_counter() - t_embed) * 1000.0, 2)
+
+    t_search = time.perf_counter()
+    candidate_k = max(req.top_k * 2, 10)
+    vector_hits = vector_store.search(
+        query_vector,
+        top_k=candidate_k,
+        doc_id=req.doc_id,
+        score_threshold=req.score_threshold,
+    )
+    bm25_hits = bm25_index.search(
+        req.query,
+        top_k=candidate_k,
+        doc_id=req.doc_id,
+    )
+    fused = reciprocal_rank_fusion(
+        vector_hits,
+        bm25_hits,
+        top_k=req.top_k,
+        rrf_k=req.rrf_k,
+        vector_weight=req.vector_weight,
+        bm25_weight=req.bm25_weight,
+    )
+    search_ms = round((time.perf_counter() - t_search) * 1000.0, 2)
+
+    return HybridSearchResponse(
+        query=req.query,
+        top_k=req.top_k,
+        vector_candidates=len(vector_hits),
+        bm25_candidates=len(bm25_hits),
+        embed_latency_ms=embed_ms,
+        search_latency_ms=search_ms,
+        total_hits=len(fused),
+        hits=fused,
     )

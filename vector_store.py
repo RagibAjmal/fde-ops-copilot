@@ -241,3 +241,35 @@ class QdrantVectorStore:
             "indexed_documents": len(docs),
             "documents": list(docs.values()),
         }
+
+    def get_all_chunks(self) -> list[dict[str, Any]]:
+        """Scroll all chunk payloads (without vectors) to hydrate the in-memory BM25 index."""
+        records: list[dict[str, Any]] = []
+        next_offset = None
+
+        while True:
+            points, next_offset = self.client.scroll(
+                collection_name=self.collection_name,
+                limit=256,
+                offset=next_offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            for pt in points:
+                payload = pt.payload or {}
+                records.append(
+                    {
+                        "chunk_id": str(pt.id),
+                        "doc_id": str(payload.get("doc_id", "")),
+                        "filename": str(payload.get("filename", "")),
+                        "page_number": int(payload.get("page_number", 0)),
+                        "chunk_index": int(payload.get("chunk_index", 0)),
+                        "access_role": str(payload.get("access_role", "public")),
+                        "text": str(payload.get("text", "")),
+                    }
+                )
+
+            if next_offset is None:
+                break
+
+        return records

@@ -1,0 +1,2172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2026 Enterprise FDE AI Architecture</title>
+  <style>
+    /* =========================================================================
+       DESIGN TOKENS & BASE STYLES (100% Self-Contained, Zero External CDNs)
+       ========================================================================= */
+    :root {
+      --bg-canvas: #0B1020;
+      --bg-surface: rgba(17, 24, 39, 0.86);
+      --bg-surface-solid: #111827;
+      --bg-chip: rgba(15, 23, 42, 0.88);
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --text-primary: #F8FAFC;
+      --text-secondary: #94A3B8;
+      --text-muted: #64748B;
+
+      /* Layer & Pillar Accents */
+      --accent-left: #10B981;   /* Emerald/Teal - LLMOps */
+      --accent-right: #A855F7;  /* Purple/Violet - Zero-Trust */
+      --accent-l6: #6366F1;     /* Indigo - Applications */
+      --accent-l5: #3B82F6;     /* Blue - Orchestration & Protocols */
+      --accent-l4: #06B6D4;     /* Cyan - Context & Retrieval */
+      --accent-l3: #F59E0B;     /* Amber/Orange - Ingestion */
+      --accent-l2: #F43F5E;     /* Rose/Pink - AI Gateway */
+      --accent-l1: #D4AF37;     /* Gold/Slate - Compute & Foundation */
+
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      min-height: 100vh;
+      background-color: var(--bg-canvas);
+      background-image:
+        radial-gradient(circle at 15% 10%, rgba(59, 130, 246, 0.08), transparent 40%),
+        radial-gradient(circle at 85% 15%, rgba(168, 85, 247, 0.07), transparent 40%),
+        radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 24px 24px;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+      border: none;
+      background: none;
+      color: inherit;
+    }
+
+    /* =========================================================================
+       HEADER & TOOLBAR
+       ========================================================================= */
+    .top-header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(11, 16, 32, 0.9);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .header-inner {
+      max-width: 1520px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .header-top-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(168, 85, 247, 0.22));
+      border: 1px solid rgba(99, 102, 241, 0.4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: #93C5FD;
+    }
+
+    .brand-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-title {
+      font-size: 1.125rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #FFFFFF;
+    }
+
+    .version-pill {
+      font-family: var(--font-mono);
+      font-size: 0.65rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      color: #7DD3FC;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .brand-subtitle {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .action-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-export {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      transition: all 0.18s ease;
+    }
+
+    .btn-export-svg {
+      background: rgba(16, 185, 129, 0.14);
+      color: #6EE7B7;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+    }
+    .btn-export-svg:hover {
+      background: rgba(16, 185, 129, 0.24);
+      transform: translateY(-1px);
+    }
+
+    .btn-export-png {
+      background: rgba(168, 85, 247, 0.14);
+      color: #D8B4FE;
+      border: 1px solid rgba(168, 85, 247, 0.4);
+    }
+    .btn-export-png:hover {
+      background: rgba(168, 85, 247, 0.24);
+      transform: translateY(-1px);
+    }
+
+    /* Interactive Control Toolbar */
+    .control-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(148, 163, 184, 0.1);
+    }
+
+    .toolbar-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+    }
+
+    /* Toggle Switch */
+    .toggle-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 12px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid var(--border-subtle);
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: #E2E8F0;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.2s ease;
+    }
+    .toggle-control:hover {
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    .switch-track {
+      width: 34px;
+      height: 18px;
+      border-radius: 999px;
+      background: #334155;
+      position: relative;
+      transition: background 0.2s ease;
+      flex-shrink: 0;
+    }
+    .switch-thumb {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      transition: transform 0.2s ease;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    }
+    .toggle-control.is-on .switch-track {
+      background: #0EA5E9;
+    }
+    .toggle-control.is-on .switch-thumb {
+      transform: translateX(16px);
+    }
+
+    /* Segmented Flow Tracer */
+    .flow-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .flow-label {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-right: 4px;
+    }
+
+    .segmented-bar {
+      display: inline-flex;
+      flex-wrap: wrap;
+      padding: 3px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border-subtle);
+      gap: 2px;
+    }
+
+    .flow-btn {
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 0.74rem;
+      font-weight: 500;
+      color: var(--text-secondary);
+      transition: all 0.18s ease;
+    }
+    .flow-btn:hover {
+      color: #FFFFFF;
+    }
+    .flow-btn.active {
+      background: rgba(56, 189, 248, 0.2);
+      color: #E0F2FE;
+      font-weight: 600;
+      box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
+    }
+
+    .hint-text {
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Inline Flow Step Legend */
+    .flow-legend-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: rgba(14, 165, 233, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .flow-legend-bar.visible {
+      display: flex;
+    }
+
+    .flow-steps-list {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.74rem;
+    }
+
+    .step-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #E0F2FE;
+      font-weight: 500;
+    }
+
+    .step-num {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 700;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #0EA5E9;
+      color: #0B1020;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .step-arrow {
+      color: #38BDF8;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+    }
+
+    .btn-reset-flow {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: #7DD3FC;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .btn-reset-flow:hover {
+      background: rgba(56, 189, 248, 0.15);
+    }
+
+    /* =========================================================================
+       MAIN ARCHITECTURE CANVAS
+       ========================================================================= */
+    .main-container {
+      max-width: 1520px;
+      margin: 0 auto;
+      padding: 24px 20px 44px;
+    }
+
+    /* FDE Ownership Zone Wrapper */
+    .fde-zone-wrapper {
+      position: relative;
+      border-radius: 20px;
+      padding: 20px 16px 16px;
+      transition: all 0.25s ease;
+      border: 1.5px dashed transparent;
+    }
+
+    .fde-zone-wrapper.zone-active {
+      border-color: rgba(56, 189, 248, 0.6);
+      background: rgba(15, 23, 42, 0.28);
+      box-shadow: inset 0 0 40px rgba(56, 189, 248, 0.04), 0 0 28px rgba(14, 165, 233, 0.07);
+    }
+
+    .fde-zone-badge {
+      position: absolute;
+      top: -12px;
+      left: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 3px 12px;
+      border-radius: 999px;
+      background: var(--bg-canvas);
+      border: 1px solid rgba(56, 189, 248, 0.65);
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: #7DD3FC;
+      transition: opacity 0.2s ease;
+    }
+
+    .fde-zone-wrapper:not(.zone-active) .fde-zone-badge {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .badge-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #38BDF8;
+      box-shadow: 0 0 8px #38BDF8;
+    }
+
+    /* 3-Column Architecture Grid */
+    .arch-grid {
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr) 240px;
+      gap: 16px;
+      align-items: stretch;
+    }
+
+    .center-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .layer-1-grid {
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr) 240px;
+      gap: 16px;
+      margin-top: 2px;
+    }
+
+    /* Architecture Cards */
+    .arch-card {
+      position: relative;
+      background: var(--bg-surface);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-radius: 14px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      padding: 15px 16px;
+      cursor: pointer;
+      transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.25s ease, border-color 0.2s ease, filter 0.25s ease;
+    }
+
+    .arch-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--card-accent, #38BDF8);
+      box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--card-accent-soft, rgba(56, 189, 248, 0.35));
+    }
+
+    .arch-card.is-selected {
+      border-color: var(--card-accent, #38BDF8);
+      box-shadow: 0 0 0 1.5px var(--card-accent, #38BDF8), 0 0 28px -6px var(--card-accent-soft, rgba(56, 189, 248, 0.45));
+    }
+
+    .arch-card.is-dimmed {
+      opacity: 0.32;
+      filter: saturate(0.4);
+    }
+
+    .arch-card.is-flow-active {
+      border-color: var(--card-accent, #38BDF8);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22), 0 0 26px -4px var(--card-accent-soft, rgba(56, 189, 248, 0.55));
+    }
+
+    /* Step Order Badge (Visible during Flow Tracer) */
+    .flow-step-badge {
+      display: none;
+      position: absolute;
+      top: -10px;
+      right: 14px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: #0EA5E9;
+      color: #0B1020;
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 800;
+      box-shadow: 0 2px 10px rgba(14, 165, 233, 0.5);
+      z-index: 4;
+    }
+    .arch-card.is-flow-active .flow-step-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    /* Card Headers */
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 11px;
+    }
+
+    .card-title-group {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .layer-tag {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--card-accent-bg);
+      color: var(--card-accent);
+      border: 1px solid var(--card-accent-soft);
+    }
+
+    .card-title {
+      font-size: 0.94rem;
+      font-weight: 700;
+      color: #F8FAFC;
+      letter-spacing: -0.01em;
+    }
+
+    .inspect-cue {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      color: var(--text-muted);
+      transition: color 0.18s ease;
+    }
+    .arch-card:hover .inspect-cue {
+      color: var(--card-accent);
+    }
+
+    /* Component Chips Grid */
+    .chips-grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .chips-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .chip {
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--bg-chip);
+      border: 1px solid rgba(148, 163, 184, 0.15);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .chip-title {
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: #E2E8F0;
+      line-height: 1.3;
+    }
+
+    .chip-sub {
+      font-size: 0.68rem;
+      color: var(--text-secondary);
+      line-height: 1.35;
+    }
+
+    .chip-highlight {
+      background: var(--card-accent-bg);
+      border-color: var(--card-accent-soft);
+    }
+    .chip-highlight .chip-title {
+      color: #FFFFFF;
+    }
+
+    /* Layer 5 Three Distinct Sub-blocks */
+    .l5-subblocks {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr 1fr;
+      gap: 10px;
+    }
+
+    .l5-block {
+      padding: 11px 12px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(59, 130, 246, 0.25);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .l5-block.mcp-block {
+      background: rgba(23, 37, 84, 0.55);
+      border-color: rgba(59, 130, 246, 0.55);
+    }
+
+    .l5-block.a2a-block {
+      background: rgba(30, 27, 75, 0.55);
+      border-color: rgba(129, 140, 248, 0.55);
+    }
+
+    .l5-block-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .l5-block-title {
+      font-size: 0.77rem;
+      font-weight: 700;
+      color: #F8FAFC;
+    }
+
+    .proto-badge {
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(59, 130, 246, 0.22);
+      color: #93C5FD;
+      white-space: nowrap;
+    }
+    .a2a-block .proto-badge {
+      background: rgba(129, 140, 248, 0.22);
+      color: #C7D2FE;
+    }
+
+    .l5-block-desc {
+      font-size: 0.7rem;
+      color: #CBD5E1;
+      line-height: 1.4;
+    }
+
+    .mono-inline {
+      font-family: var(--font-mono);
+      font-size: 0.65rem;
+      color: #A5B4FC;
+    }
+
+    /* Vertical Pillars */
+    .pillar-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 16px 14px;
+    }
+
+    .pillar-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-mono);
+      font-size: 0.65rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--card-accent);
+      margin-bottom: 6px;
+    }
+
+    .pillar-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--card-accent);
+    }
+
+    .pillar-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: #FFFFFF;
+      line-height: 1.3;
+      margin-bottom: 14px;
+    }
+
+    .pillar-items {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .pillar-footer {
+      margin-top: 14px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(148, 163, 184, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      color: var(--card-accent);
+    }
+
+    /* Directional Flow Connectors between Layers */
+    .connector {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 2px 0;
+      font-family: var(--font-mono);
+      font-size: 0.67rem;
+      color: var(--text-muted);
+      transition: color 0.2s ease;
+    }
+
+    .connector-line {
+      height: 1px;
+      width: 44px;
+      background: rgba(148, 163, 184, 0.18);
+      transition: background 0.2s ease;
+    }
+
+    .connector-arrow {
+      font-size: 0.8rem;
+      color: #64748B;
+      display: inline-block;
+    }
+
+    @keyframes pulseFlow {
+      0%, 100% { opacity: 0.55; transform: translateY(0); }
+      50% { opacity: 1; transform: translateY(2px); }
+    }
+
+    .connector.is-active {
+      color: #7DD3FC;
+    }
+    .connector.is-active .connector-line {
+      background: rgba(56, 189, 248, 0.55);
+    }
+    .connector.is-active .connector-arrow {
+      color: #38BDF8;
+      animation: pulseFlow 1.2s infinite ease-in-out;
+    }
+
+    .awareness-pill {
+      font-family: var(--font-mono);
+      font-size: 0.65rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(212, 175, 55, 0.14);
+      color: #FDE68A;
+      border: 1px solid rgba(212, 175, 55, 0.35);
+    }
+
+    /* Footer Legend */
+    .canvas-footer {
+      margin-top: 22px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 0.74rem;
+      color: var(--text-secondary);
+    }
+
+    .legend-items {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+    }
+
+    /* =========================================================================
+       SLIDE-OVER INSPECTOR PANEL
+       ========================================================================= */
+    .inspector-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(3, 7, 18, 0.62);
+      backdrop-filter: blur(3px);
+      z-index: 40;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.24s ease;
+    }
+    .inspector-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .inspector-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      max-width: 480px;
+      background: #0F172A;
+      border-left: 1px solid rgba(148, 163, 184, 0.2);
+      box-shadow: -16px 0 40px rgba(0, 0, 0, 0.55);
+      z-index: 50;
+      transform: translateX(100%);
+      transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+      display: flex;
+      flex-direction: column;
+    }
+    .inspector-drawer.open {
+      transform: translateX(0);
+    }
+
+    .inspector-header {
+      padding: 18px 22px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .inspector-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .insp-role-tag {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.15);
+      color: #7DD3FC;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .insp-title {
+      font-size: 1.08rem;
+      font-weight: 800;
+      color: #FFFFFF;
+      letter-spacing: -0.01em;
+    }
+
+    .btn-close-insp {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      transition: background 0.15s ease, color 0.15s ease;
+      flex-shrink: 0;
+    }
+    .btn-close-insp:hover {
+      background: rgba(148, 163, 184, 0.14);
+      color: #FFFFFF;
+    }
+
+    .inspector-body {
+      padding: 20px 22px 32px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      flex: 1;
+    }
+
+    .insp-section-label {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+    }
+
+    .insp-purpose {
+      font-size: 0.86rem;
+      color: #E2E8F0;
+      line-height: 1.6;
+    }
+
+    .insp-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .insp-list-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 0.79rem;
+      color: #CBD5E1;
+      line-height: 1.5;
+    }
+
+    .insp-list-item.pitfall-item {
+      background: rgba(136, 19, 55, 0.16);
+      border-color: rgba(244, 63, 94, 0.25);
+    }
+
+    .insp-list-item.interview-item {
+      background: rgba(14, 165, 233, 0.08);
+      border-color: rgba(56, 189, 248, 0.22);
+    }
+
+    .insp-bullet {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      margin-top: 6px;
+      flex-shrink: 0;
+    }
+
+    /* Toast Notification */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 60;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 11px 16px;
+      border-radius: 11px;
+      background: #0F172A;
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #A7F3D0;
+      font-size: 0.78rem;
+      font-weight: 500;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: all 0.22s ease;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* =========================================================================
+       RESPONSIVE BREAKPOINTS
+       ========================================================================= */
+    @media (max-width: 1180px) {
+      .arch-grid, .layer-1-grid {
+        grid-template-columns: 1fr;
+      }
+      .layer-1-spacer {
+        display: none;
+      }
+      .pillar-items {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 820px) {
+      .chips-grid-4, .chips-grid-3, .l5-subblocks {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 560px) {
+      .chips-grid-4, .chips-grid-3, .l5-subblocks, .pillar-items {
+        grid-template-columns: 1fr;
+      }
+      .header-inner {
+        padding: 12px 14px;
+      }
+      .main-container {
+        padding: 16px 12px 32px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- TOP HEADER & INTERACTIVE TOOLBAR -->
+  <header class="top-header">
+    <div class="header-inner">
+      <div class="header-top-row">
+        <div class="brand-group">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title-row">
+              <h1 class="brand-title">2026 Enterprise FDE AI Architecture</h1>
+              <span class="version-pill">Reference Blueprint</span>
+            </div>
+            <p class="brand-subtitle">Reference Blueprint for Production Forward Deployed &amp; Applied AI Systems</p>
+          </div>
+        </div>
+
+        <div class="action-buttons">
+          <button type="button" class="btn-export btn-export-svg" onclick="exportSVG()" title="Download pure native vector SVG (1600×1050) for Canva, Figma, or GitHub">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Export SVG
+          </button>
+          <button type="button" class="btn-export btn-export-png" onclick="exportPNG()" title="Download crisp 2x high-DPI PNG (3200×2100)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+            Export PNG (2x)
+          </button>
+        </div>
+      </div>
+
+      <!-- Interactive Control Toolbar -->
+      <div class="control-toolbar">
+        <div class="toolbar-left">
+          <!-- FDE Ownership Zone Toggle Switch -->
+          <button id="toggle-fde" type="button" class="toggle-control is-on" role="switch" aria-checked="true" onclick="toggleFdeZone()">
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+            <span>FDE Ownership Zone</span>
+          </button>
+
+          <!-- Flow Tracer Segmented Buttons -->
+          <div class="flow-group">
+            <span class="flow-label">Flow Tracer:</span>
+            <div class="segmented-bar" role="group" aria-label="Flow Tracer">
+              <button type="button" class="flow-btn active" data-flow="none" onclick="setFlow('none')">None</button>
+              <button type="button" class="flow-btn" data-flow="query" onclick="setFlow('query')">Query Path</button>
+              <button type="button" class="flow-btn" data-flow="sync" onclick="setFlow('sync')">Data &amp; ACL Sync</button>
+              <button type="button" class="flow-btn" data-flow="eval" onclick="setFlow('eval')">Eval &amp; Feedback Loop</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hint-text">
+          <span>Click any layer or pillar to open the Architecture Inspector</span>
+        </div>
+      </div>
+
+      <!-- Inline Step Legend (Shown when a Flow is active) -->
+      <div id="flow-legend-bar" class="flow-legend-bar" aria-live="polite">
+        <div id="flow-steps-list" class="flow-steps-list"></div>
+        <button type="button" class="btn-reset-flow" onclick="setFlow('none')">Reset Flow</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN ARCHITECTURE CANVAS -->
+  <main class="main-container">
+
+    <!-- FDE Ownership Zone Wrapper (Layers 2-6 + Left & Right Pillars) -->
+    <div id="fde-zone-wrapper" class="fde-zone-wrapper zone-active">
+      <div class="fde-zone-badge">
+        <span class="badge-dot"></span>
+        <span>CORE FDE OWNERSHIP ZONE · LAYERS 2–6 + CROSS-CUTTING PILLARS</span>
+      </div>
+
+      <div class="arch-grid">
+
+        <!-- LEFT PILLAR: LLMOps, Evals & Telemetry -->
+        <aside id="node-left-pillar" class="arch-card pillar-card"
+          style="--card-accent: #10B981; --card-accent-bg: rgba(16, 185, 129, 0.14); --card-accent-soft: rgba(16, 185, 129, 0.45);"
+          onclick="openInspector('left-pillar')">
+          <span class="flow-step-badge" id="step-left-pillar"></span>
+          <div>
+            <div class="pillar-eyebrow"><span class="pillar-dot"></span>Left Pillar</div>
+            <h2 class="pillar-title">LLMOps, Evals &amp; Telemetry</h2>
+            <div class="pillar-items">
+              <div class="chip chip-highlight">
+                <div class="chip-title">Continuous Evals</div>
+                <div class="chip-sub">Golden Sets, CI/CD Eval Gates, RAGAS / DeepEval, Red-Teaming</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Prompt &amp; Agent Versioning</div>
+                <div class="chip-sub">Immutable registries, A/B rollouts &amp; shadow traffic</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">IaC &amp; Dev-CI-Prod Pipelines</div>
+                <div class="chip-sub">Terraform / Bicep, repeatable container builds</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">OpenTelemetry GenAI Tracing</div>
+                <div class="chip-sub">End-to-end spans across LLM, RAG, MCP &amp; A2A</div>
+              </div>
+            </div>
+          </div>
+          <div class="pillar-footer">
+            <span>Inspect Pillar</span>
+            <span>→</span>
+          </div>
+        </aside>
+
+        <!-- CENTER STACK: LAYERS 6 DOWN TO 2 -->
+        <section class="center-stack">
+
+          <!-- LAYER 6: Applications & Surfaces -->
+          <article id="node-layer-6" class="arch-card"
+            style="--card-accent: #6366F1; --card-accent-bg: rgba(99, 102, 241, 0.16); --card-accent-soft: rgba(99, 102, 241, 0.45);"
+            onclick="openInspector('layer-6')">
+            <span class="flow-step-badge" id="step-layer-6"></span>
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="layer-tag">L6</span>
+                <h2 class="card-title">Applications &amp; Surfaces</h2>
+              </div>
+              <span class="inspect-cue">Inspect →</span>
+            </div>
+            <div class="chips-grid-4">
+              <div class="chip">
+                <div class="chip-title">Internal Copilots</div>
+                <div class="chip-sub">Slack, Teams &amp; enterprise portals</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Vertical Enterprise Apps</div>
+                <div class="chip-sub">Domain workflows (KYC, Legal, Ops)</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">IDE / CLI Clients</div>
+                <div class="chip-sub">Developer surfaces &amp; MCP consumers</div>
+              </div>
+              <div class="chip chip-highlight">
+                <div class="chip-title">Headless Event-Driven Workflows</div>
+                <div class="chip-sub">Zero-UI webhook &amp; queue automation</div>
+              </div>
+            </div>
+          </article>
+
+          <div id="conn-6-5" class="connector">
+            <span class="connector-line"></span>
+            <span class="connector-arrow">⇅</span>
+            <span>User Requests / Event Triggers &amp; Streamed Responses</span>
+            <span class="connector-line"></span>
+          </div>
+
+          <!-- LAYER 5: Agent Orchestration & Protocols (3 Distinct Sub-blocks) -->
+          <article id="node-layer-5" class="arch-card"
+            style="--card-accent: #3B82F6; --card-accent-bg: rgba(59, 130, 246, 0.16); --card-accent-soft: rgba(59, 130, 246, 0.5);"
+            onclick="openInspector('layer-5')">
+            <span class="flow-step-badge" id="step-layer-5"></span>
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="layer-tag">L5</span>
+                <h2 class="card-title">Agent Orchestration &amp; Protocols</h2>
+              </div>
+              <span class="inspect-cue">Inspect →</span>
+            </div>
+            <div class="l5-subblocks">
+              <div class="l5-block">
+                <div class="l5-block-head">
+                  <span class="l5-block-title">Orchestration</span>
+                  <span class="proto-badge">STATEFUL</span>
+                </div>
+                <p class="l5-block-desc">Durable State Graphs (LangGraph, Foundry Agent Service), Deterministic Fallbacks &amp; HITL Approval Gates</p>
+              </div>
+              <div class="l5-block mcp-block">
+                <div class="l5-block-head">
+                  <span class="l5-block-title">MCP (Vertical)</span>
+                  <span class="proto-badge">AGENT ↔ TOOL ↓</span>
+                </div>
+                <p class="l5-block-desc">Stateless Agent-to-Tool &amp; Agent-to-Data connectivity decoupling backend auth &amp; schemas</p>
+              </div>
+              <div class="l5-block a2a-block">
+                <div class="l5-block-head">
+                  <span class="l5-block-title">A2A v1.0 (Horizontal)</span>
+                  <span class="proto-badge">AGENT ↔ AGENT ↔</span>
+                </div>
+                <p class="l5-block-desc">Cross-Agent Discovery (<span class="mono-inline">/.well-known/agent.json</span> Agent Cards) &amp; Stateful Task Delegation</p>
+              </div>
+            </div>
+          </article>
+
+          <div id="conn-5-4" class="connector">
+            <span class="connector-line"></span>
+            <span class="connector-arrow">⇅</span>
+            <span>MCP Tool Calls · Grounded Context &amp; Memory Assembly</span>
+            <span class="connector-line"></span>
+          </div>
+
+          <!-- LAYER 4: Context, Memory & Retrieval -->
+          <article id="node-layer-4" class="arch-card"
+            style="--card-accent: #06B6D4; --card-accent-bg: rgba(6, 182, 212, 0.16); --card-accent-soft: rgba(6, 182, 212, 0.5);"
+            onclick="openInspector('layer-4')">
+            <span class="flow-step-badge" id="step-layer-4"></span>
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="layer-tag">L4</span>
+                <h2 class="card-title">Context, Memory &amp; Retrieval</h2>
+              </div>
+              <span class="inspect-cue">Inspect →</span>
+            </div>
+            <div class="chips-grid-4">
+              <div class="chip">
+                <div class="chip-title">Hybrid Search</div>
+                <div class="chip-sub">Vector + BM25 + Cross-Encoder Reranking</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">GraphRAG</div>
+                <div class="chip-sub">Entity linking &amp; multi-hop traversal</div>
+              </div>
+              <div class="chip chip-highlight">
+                <div class="chip-title">Query-Time ACL / RBAC Trimming</div>
+                <div class="chip-sub">Live caller-token permission filtering</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Session &amp; Org Memory</div>
+                <div class="chip-sub">Short-term state &amp; vendor-neutral memory</div>
+              </div>
+            </div>
+          </article>
+
+          <div id="conn-4-3" class="connector">
+            <span class="connector-line"></span>
+            <span class="connector-arrow">⇅</span>
+            <span>Indexed Chunks, Embeddings &amp; Synced ACL Metadata</span>
+            <span class="connector-line"></span>
+          </div>
+
+          <!-- LAYER 3: Systems of Record & Ingestion -->
+          <article id="node-layer-3" class="arch-card"
+            style="--card-accent: #F59E0B; --card-accent-bg: rgba(245, 158, 11, 0.15); --card-accent-soft: rgba(245, 158, 11, 0.45);"
+            onclick="openInspector('layer-3')">
+            <span class="flow-step-badge" id="step-layer-3"></span>
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="layer-tag">L3</span>
+                <h2 class="card-title">Systems of Record &amp; Ingestion</h2>
+              </div>
+              <span class="inspect-cue">Inspect →</span>
+            </div>
+            <div class="chips-grid-4">
+              <div class="chip">
+                <div class="chip-title">Enterprise Data Sources</div>
+                <div class="chip-sub">SQL / Postgres, SharePoint / Blob, ERP / CRM &amp; Ticketing</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Layout-Aware Parsing</div>
+                <div class="chip-sub">Tables, PDFs &amp; structural chunking</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Incremental Sync &amp; Deletes</div>
+                <div class="chip-sub">CDC / Webhooks (zero ghost chunks)</div>
+              </div>
+              <div class="chip chip-highlight">
+                <div class="chip-title">Source Permission Sync</div>
+                <div class="chip-sub">Mirrors AD / Entra &amp; document ACLs</div>
+              </div>
+            </div>
+          </article>
+
+          <div id="conn-3-2" class="connector">
+            <span class="connector-line"></span>
+            <span class="connector-arrow">⇅</span>
+            <span>Embedding Requests · Model Routing &amp; Inference Traffic</span>
+            <span class="connector-line"></span>
+          </div>
+
+          <!-- LAYER 2: AI Gateway, Routing & Serving -->
+          <article id="node-layer-2" class="arch-card"
+            style="--card-accent: #F43F5E; --card-accent-bg: rgba(244, 63, 94, 0.15); --card-accent-soft: rgba(244, 63, 94, 0.45);"
+            onclick="openInspector('layer-2')">
+            <span class="flow-step-badge" id="step-layer-2"></span>
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="layer-tag">L2</span>
+                <h2 class="card-title">AI Gateway, Routing &amp; Serving</h2>
+              </div>
+              <span class="inspect-cue">Inspect →</span>
+            </div>
+            <div class="chips-grid-4">
+              <div class="chip chip-highlight">
+                <div class="chip-title">Model Router</div>
+                <div class="chip-sub">Fast SLMs for routine tools vs. Frontier reasoning</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Semantic Caching</div>
+                <div class="chip-sub">Sub-second cache hits &amp; token savings</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Rate Limiting &amp; Failover</div>
+                <div class="chip-sub">Multi-region &amp; cross-provider fallback</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Serving Engines</div>
+                <div class="chip-sub">vLLM, TensorRT-LLM &amp; Managed Endpoints</div>
+              </div>
+            </div>
+          </article>
+
+        </section>
+
+        <!-- RIGHT PILLAR: Zero-Trust Security, Governance & FinOps -->
+        <aside id="node-right-pillar" class="arch-card pillar-card"
+          style="--card-accent: #A855F7; --card-accent-bg: rgba(168, 85, 247, 0.15); --card-accent-soft: rgba(168, 85, 247, 0.45);"
+          onclick="openInspector('right-pillar')">
+          <span class="flow-step-badge" id="step-right-pillar"></span>
+          <div>
+            <div class="pillar-eyebrow"><span class="pillar-dot"></span>Right Pillar</div>
+            <h2 class="pillar-title">Zero-Trust Security, Governance &amp; FinOps</h2>
+            <div class="pillar-items">
+              <div class="chip chip-highlight">
+                <div class="chip-title">Identity &amp; Access</div>
+                <div class="chip-sub">Entra ID, OAuth2, mTLS, Managed Identities</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">VNet &amp; Private Endpoints</div>
+                <div class="chip-sub">Zero public egress &amp; private VPC boundaries</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">I/O Guardrails &amp; PII Scrubbing</div>
+                <div class="chip-sub">Prompt injection defense &amp; DLP redaction</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Immutable Audit Logs</div>
+                <div class="chip-sub">Full prompt/tool replayability for compliance</div>
+              </div>
+              <div class="chip">
+                <div class="chip-title">Per-Workflow FinOps</div>
+                <div class="chip-sub">Token &amp; GPU cost attribution per team</div>
+              </div>
+            </div>
+          </div>
+          <div class="pillar-footer">
+            <span>Inspect Pillar</span>
+            <span>→</span>
+          </div>
+        </aside>
+
+      </div>
+    </div>
+
+    <!-- Connector between Layer 2 and Layer 1 -->
+    <div id="conn-2-1" class="connector" style="padding: 8px 0;">
+      <span class="connector-line"></span>
+      <span class="connector-arrow">⇅</span>
+      <span>GPU Execution · Model Weights &amp; Hardware Accelerators</span>
+      <span class="connector-line"></span>
+    </div>
+
+    <!-- LAYER 1: Compute & Foundation Models (Outside Core FDE Ownership Zone) -->
+    <div class="layer-1-grid">
+      <div class="layer-1-spacer"></div>
+      <article id="node-layer-1" class="arch-card"
+        style="--card-accent: #D4AF37; --card-accent-bg: rgba(212, 175, 55, 0.14); --card-accent-soft: rgba(212, 175, 55, 0.45);"
+        onclick="openInspector('layer-1')">
+        <span class="flow-step-badge" id="step-layer-1"></span>
+        <div class="card-header">
+          <div class="card-title-group">
+            <span class="layer-tag">L1</span>
+            <h2 class="card-title">Compute &amp; Foundation Models</h2>
+            <span id="l1-awareness-tag" class="awareness-pill">Foundational Awareness</span>
+          </div>
+          <span class="inspect-cue">Inspect →</span>
+        </div>
+        <div class="chips-grid-4">
+          <div class="chip">
+            <div class="chip-title">Cloud GPUs / TPUs</div>
+            <div class="chip-sub">Managed elastic inference clusters</div>
+          </div>
+          <div class="chip">
+            <div class="chip-title">On-Prem &amp; Local / Edge</div>
+            <div class="chip-sub">Air-gapped racks &amp; Ollama edge nodes</div>
+          </div>
+          <div class="chip">
+            <div class="chip-title">Frontier &amp; Open-Weight SLMs</div>
+            <div class="chip-sub">Reasoning models &amp; compact specialists</div>
+          </div>
+          <div class="chip">
+            <div class="chip-title">Embeddings &amp; LoRA Adapters</div>
+            <div class="chip-sub">Domain encoders &amp; targeted fine-tuning</div>
+          </div>
+        </div>
+      </article>
+      <div class="layer-1-spacer"></div>
+    </div>
+
+    <!-- Footer Legend -->
+    <footer class="canvas-footer">
+      <div class="legend-items">
+        <span class="legend-item"><span class="legend-swatch" style="background: #3B82F6;"></span>MCP: Vertical (Agent ↔ Tool/Data)</span>
+        <span class="legend-item"><span class="legend-swatch" style="background: #818CF8;"></span>A2A v1.0: Horizontal (Agent ↔ Agent)</span>
+        <span class="legend-item"><span class="legend-swatch" style="background: #06B6D4;"></span>Query-Time ACL/RBAC Trimming</span>
+      </div>
+      <div style="font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-muted);">
+        Pure-Vector SVG (1600×1050) · 2x PNG (3200×2100)
+      </div>
+    </footer>
+  </main>
+
+  <!-- INTERACTIVE INSPECTOR DRAWER -->
+  <div id="inspector-backdrop" class="inspector-backdrop" onclick="closeInspector()"></div>
+  <aside id="inspector-drawer" class="inspector-drawer" aria-label="Architecture Inspector">
+    <div class="inspector-header">
+      <div>
+        <div class="inspector-badges">
+          <span id="insp-layer-tag" class="layer-tag"></span>
+          <span id="insp-role-tag" class="insp-role-tag"></span>
+        </div>
+        <h3 id="insp-title" class="insp-title"></h3>
+      </div>
+      <button type="button" class="btn-close-insp" onclick="closeInspector()" aria-label="Close Inspector">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div id="inspector-body" class="inspector-body"></div>
+  </aside>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast" class="toast" role="status" aria-live="polite">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="20 6 9 17 4 12"></polyline>
+    </svg>
+    <span id="toast-text">Export complete.</span>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. ARCHITECTURE METADATA FOR INSPECTOR PANEL
+    // =========================================================================
+    const ARCH_META = {
+      'layer-6': {
+        tag: 'L6',
+        accent: '#6366F1',
+        role: 'Core FDE Ownership',
+        title: 'Applications & Surfaces',
+        purpose: 'The user-facing and system-facing delivery surfaces where AI creates measurable business outcomes. High-ROI enterprise deployments balance human-assisted copilots with silent, event-driven background workflows.',
+        components: [
+          'Internal Copilots: Role-specific assistants embedded directly in Slack, Teams, or internal portals.',
+          'Vertical Enterprise Apps: Domain-tuned UIs for banking KYC, legal contract review, or clinical ops.',
+          'IDE / CLI Clients: Developer surfaces consuming shared organizational MCP servers.',
+          'Headless Event-Driven Workflows: Zero-UI pipelines triggered by webhooks, queues, or schedules.'
+        ],
+        pitfalls: [
+          'Chat-box fatigue: Forcing users to write prompts when a structured UI action or background trigger is 10x faster.',
+          'Ignoring perceived latency: Failing to stream tokens or show intermediate tool-execution states causes user abandonment.'
+        ],
+        talkingPoints: [
+          'Tie UI latency budgets (TTFT < 800ms) directly to streaming, L2 semantic caching, and SLM routing.',
+          'Show how headless event-driven workflows often deliver higher ROI and cleaner SLA measurement than chat interfaces.'
+        ]
+      },
+      'layer-5': {
+        tag: 'L5',
+        accent: '#3B82F6',
+        role: 'Core FDE Ownership',
+        title: 'Agent Orchestration & Protocols',
+        purpose: 'The control plane combining deterministic state machines with probabilistic reasoning. Manages durable multi-step execution, human approval gates, vertical tool connectivity (MCP), and horizontal multi-agent delegation (A2A).',
+        components: [
+          'Orchestration: Durable State Graphs (LangGraph, Foundry Agent Service), Deterministic Fallbacks & HITL Approval Gates.',
+          'MCP (Vertical): Stateless Agent-to-Tool & Agent-to-Data connectivity decoupling backend auth and schemas from clients.',
+          'A2A v1.0 (Horizontal): Cross-Agent Discovery (/.well-known/agent.json Agent Cards) and stateful task delegation.'
+        ],
+        pitfalls: [
+          'Unbounded agent loops: Missing max-step caps, token budgets, or deterministic fallback paths can stall workflows and spike costs.',
+          'Autonomous write actions without HITL: Allowing agents to mutate ERP/SQL records without an explicit approval gate.'
+        ],
+        talkingPoints: [
+          'Articulate the clean protocol boundary: MCP connects an agent vertically to tools/data; A2A connects agents horizontally across teams.',
+          'Explain why MCP turns N×M client-to-API maintenance into N+M decoupled server maintenance.'
+        ]
+      },
+      'layer-4': {
+        tag: 'L4',
+        accent: '#06B6D4',
+        role: 'Core FDE Ownership',
+        title: 'Context, Memory & Retrieval',
+        purpose: 'The precision layer that assembles the exact right context window for every call—combining hybrid retrieval, entity graphs, vendor-neutral memory, and strict query-time permission enforcement.',
+        components: [
+          'Hybrid Search: Dense vector similarity + BM25 lexical search + cross-encoder reranking.',
+          'GraphRAG: Entity and relationship traversal for multi-hop enterprise questions.',
+          'Query-Time ACL / RBAC Trimming: Filters retrieved chunks against the caller’s live identity tokens before LLM injection.',
+          'Short-Term Session State & Vendor-Neutral Organizational Memory.'
+        ],
+        pitfalls: [
+          'Permission leakage: Serving vector chunks from a SharePoint doc after the user’s access was revoked.',
+          'Vector-only blind spots: Pure semantic search struggles with exact SKU numbers, error codes, and legal clause IDs.'
+        ],
+        talkingPoints: [
+          'Always enforce ACL trimming at query time using On-Behalf-Of (OBO) identity tokens—never rely on a single "god-mode" service account.',
+          'Explain why Hybrid Search + Reranking consistently outperforms raw vector similarity in enterprise corpora.'
+        ]
+      },
+      'layer-3': {
+        tag: 'L3',
+        accent: '#F59E0B',
+        role: 'Core FDE Ownership',
+        title: 'Systems of Record & Ingestion',
+        purpose: 'The foundational enterprise data plumbing that extracts messy real-world documents and structured records, keeps indexes synchronized on updates and deletes, and mirrors source permissions.',
+        components: [
+          'Enterprise Sources: SQL / Postgres, SharePoint / Blob Storage, ERP / CRM & Ticketing systems.',
+          'Layout-Aware Parsing & Structural Chunking: Preserves tables, headers, and hierarchy instead of blind token slicing.',
+          'Incremental Sync & Deletes (CDC / Webhooks): Keeps vector and graph stores free of stale or deleted "ghost chunks".',
+          'Source Permission Sync: Continuously maps AD / Entra groups and document ACLs into index metadata.'
+        ],
+        pitfalls: [
+          'Garbage in, hallucination out: Most RAG accuracy failures trace back to broken PDF table parsing or bad chunk boundaries.',
+          'Index drift: Failing to propagate document deletes or edits causes the AI to cite superseded policies.'
+        ],
+        talkingPoints: [
+          'Walk through an atomic upsert/delete pipeline using CDC or webhooks so vector indexes never drift from SQL/SharePoint.',
+          'Highlight that ingestion and permission sync are often 60%+ of the real engineering effort in enterprise FDE engagements.'
+        ]
+      },
+      'layer-2': {
+        tag: 'L2',
+        accent: '#F43F5E',
+        role: 'Core FDE Ownership',
+        title: 'AI Gateway, Routing & Serving',
+        purpose: 'The centralized traffic controller between applications and foundation models. Governs unit economics, latency, and uptime through intelligent routing, semantic caching, rate limiting, and failover.',
+        components: [
+          'Model Router: Directs routine classification and tool calls to fast SLMs and complex synthesis to frontier models.',
+          'Semantic Caching: Serves cached responses for semantically identical queries, cutting latency and token spend.',
+          'Rate Limiting & Fallback/Failover: Handles 429 throttling via multi-region or cross-provider failover.',
+          'Serving Engines: vLLM, TensorRT-LLM, and managed cloud endpoints.'
+        ],
+        pitfalls: [
+          'Hardcoding provider SDKs across apps: Makes it painful to swap models, enforce rate limits, or survive regional outages.',
+          'Using frontier models for every step: Burns budget and adds seconds of latency on simple JSON extraction or routing tasks.'
+        ],
+        talkingPoints: [
+          'Demonstrate how tiered routing (SLM + Frontier) and semantic caching can cut enterprise token spend by 60–80% without losing quality.',
+          'Explain how an AI Gateway provides a single choke point for FinOps attribution, guardrails, and failover.'
+        ]
+      },
+      'layer-1': {
+        tag: 'L1',
+        accent: '#D4AF37',
+        role: 'Foundational Awareness',
+        title: 'Compute & Foundation Models',
+        purpose: 'The underlying hardware accelerators and base model weights. For FDEs, this is primarily a deployment and model-selection awareness layer—choosing between cloud, air-gapped on-prem, or edge targets.',
+        components: [
+          'Cloud GPUs / TPUs: Elastic managed infrastructure for frontier and hosted open-weight models.',
+          'On-Prem / Air-Gapped & Local / Edge (Ollama): Strict data-residency deployments for regulated industries.',
+          'Frontier Models & Open-Weight SLMs: Balancing reasoning ceiling against latency, cost, and privacy.',
+          'Embedding Models & LoRA Adapters: Domain encoders and targeted fine-tuning when prompting/RAG hits a ceiling.'
+        ],
+        pitfalls: [
+          'Premature fine-tuning: Fine-tuning teaches format and tone, not live enterprise facts—use L3/L4 RAG for dynamic knowledge.',
+          'Underestimating air-gapped VRAM & throughput: Sizing on-prem GPU clusters without accounting for KV-cache and concurrency.'
+        ],
+        talkingPoints: [
+          'Know when to recommend managed private endpoints vs. self-hosted vLLM on on-prem GPUs for regulated clients.',
+          'Articulate the clear boundary between RAG (dynamic knowledge) and LoRA fine-tuning (specialized behavior/style).'
+        ]
+      },
+      'left-pillar': {
+        tag: 'LLMOps',
+        accent: '#10B981',
+        role: 'Core FDE Ownership',
+        title: 'LLMOps, Evals & Telemetry',
+        purpose: 'The continuous engineering feedback loop that turns prototypes into dependable production systems. Every prompt edit, chunking change, or model swap is validated by automated evals and full distributed tracing.',
+        components: [
+          'Continuous Evals: Curated Golden Sets, CI/CD Eval Gates (RAGAS / DeepEval), and automated Red-Teaming.',
+          'Prompt & Agent Versioning: Treating prompts, tool schemas, and state graphs as versioned release artifacts.',
+          'IaC & Dev-CI-Prod Pipelines: Repeatable environment provisioning via Terraform/Bicep and container builds.',
+          'OpenTelemetry GenAI Tracing: Unified distributed traces spanning LLM calls, retrieval, MCP tools, and A2A handoffs.'
+        ],
+        pitfalls: [
+          'Manual "vibe-checking" in production: Without automated regression suites, fixing one edge case silently breaks ten others.',
+          'Opaque multi-step failures: Without OpenTelemetry spans across MCP/A2A calls, debugging latency or hallucinations is guesswork.'
+        ],
+        talkingPoints: [
+          'Describe the Eval-Driven Development loop: capture production traces → curate golden datasets → gate every PR in CI/CD.',
+          'Emphasize separating retrieval metrics (Recall@K, Context Precision) from generation metrics (Faithfulness, Answer Relevance).'
+        ]
+      },
+      'right-pillar': {
+        tag: 'SecOps',
+        accent: '#A855F7',
+        role: 'Core FDE Ownership',
+        title: 'Zero-Trust Security, Governance & FinOps',
+        purpose: 'The non-negotiable enterprise trust boundary spanning every layer. Enforces identity propagation, private networking, input/output safety, regulatory auditability, and per-workflow cost accountability.',
+        components: [
+          'Identity & Access: Entra ID, OAuth2 On-Behalf-Of (OBO), mTLS, and Managed Identities (zero static API keys).',
+          'VNet & Private Endpoints: Ensures sensitive enterprise traffic never traverses the public internet.',
+          'Input/Output Guardrails & PII Scrubbing: Prompt injection defense, toxicity filters, and real-time DLP redaction.',
+          'Immutable Audit Logs & Replayability: Cryptographically verifiable logs of prompts, context, and tool calls.',
+          'Per-Workflow Cost Attribution & FinOps: Maps token and GPU spend to specific teams and business workflows.'
+        ],
+        pitfalls: [
+          'Static shared keys: Failing enterprise security review by using long-lived API keys instead of Managed Identities/mTLS.',
+          'Missing audit replayability: Regulated clients (Banking, Healthcare) require exact proof of what data the model saw.'
+        ],
+        talkingPoints: [
+          'Highlight end-to-end OAuth2 OBO identity propagation from L6 down to L4 ACL trimming.',
+          'Explain how per-workflow FinOps attribution lets leadership measure exact ROI per AI use case.'
+        ]
+      }
+    };
+
+    // =========================================================================
+    // 2. INTERACTIVE STATE: FDE ZONE & FLOW TRACER
+    // =========================================================================
+    const FLOW_DEFS = {
+      none: {
+        nodes: [],
+        connectors: [],
+        steps: []
+      },
+      query: {
+        nodes: ['layer-6', 'layer-5', 'layer-4', 'layer-2', 'layer-1', 'right-pillar'],
+        connectors: ['conn-6-5', 'conn-5-4', 'conn-3-2', 'conn-2-1'],
+        steps: [
+          { node: 'layer-6', label: '1. App / Trigger (L6)' },
+          { node: 'layer-5', label: '2. Orchestrator & MCP/A2A (L5)' },
+          { node: 'layer-4', label: '3. Hybrid Retrieval + ACL Trim (L4)' },
+          { node: 'layer-2', label: '4. AI Gateway & Routing (L2)' },
+          { node: 'layer-1', label: '5. Model Execution (L1)' },
+          { node: 'right-pillar', label: '6. Zero-Trust & Audit (Right)' }
+        ]
+      },
+      sync: {
+        nodes: ['layer-3', 'layer-2', 'layer-4', 'right-pillar'],
+        connectors: ['conn-4-3', 'conn-3-2'],
+        steps: [
+          { node: 'layer-3', label: '1. Sources, CDC & Permission Sync (L3)' },
+          { node: 'layer-2', label: '2. Embedding Gateway (L2)' },
+          { node: 'layer-4', label: '3. Vector/Graph Index & ACL Store (L4)' },
+          { node: 'right-pillar', label: '4. Private VNet & DLP (Right)' }
+        ]
+      },
+      eval: {
+        nodes: ['layer-6', 'layer-5', 'layer-4', 'layer-2', 'left-pillar'],
+        connectors: ['conn-6-5', 'conn-5-4'],
+        steps: [
+          { node: 'layer-6', label: '1. Prod Traffic & Feedback (L6)' },
+          { node: 'layer-5', label: '2. Agent & MCP/A2A Spans (L5)' },
+          { node: 'layer-4', label: '3. Retrieval Context Traces (L4)' },
+          { node: 'layer-2', label: '4. Latency & Cost Telemetry (L2)' },
+          { node: 'left-pillar', label: '5. Golden Sets & CI/CD Eval Gates (Left)' }
+        ]
+      }
+    };
+
+    const ALL_NODES = ['layer-6', 'layer-5', 'layer-4', 'layer-3', 'layer-2', 'layer-1', 'left-pillar', 'right-pillar'];
+    const ALL_CONNS = ['conn-6-5', 'conn-5-4', 'conn-4-3', 'conn-3-2', 'conn-2-1'];
+
+    const appState = {
+      fdeZone: true,
+      activeFlow: 'none',
+      selectedNode: null
+    };
+
+    function renderState() {
+      // 1. FDE Ownership Zone
+      const toggleBtn = document.getElementById('toggle-fde');
+      const zoneWrap = document.getElementById('fde-zone-wrapper');
+      const l1Tag = document.getElementById('l1-awareness-tag');
+
+      toggleBtn.classList.toggle('is-on', appState.fdeZone);
+      toggleBtn.setAttribute('aria-checked', String(appState.fdeZone));
+      zoneWrap.classList.toggle('zone-active', appState.fdeZone);
+      l1Tag.style.display = appState.fdeZone ? 'inline-flex' : 'none';
+
+      // 2. Flow Tracer Buttons
+      document.querySelectorAll('.flow-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.flow === appState.activeFlow);
+      });
+
+      // 3. Nodes Highlighting, Dimming & Step Badges
+      const flow = FLOW_DEFS[appState.activeFlow];
+      ALL_NODES.forEach(id => {
+        const el = document.getElementById('node-' + id);
+        const badgeEl = document.getElementById('step-' + id);
+        if (!el) return;
+
+        el.classList.remove('is-dimmed', 'is-flow-active', 'is-selected');
+        if (badgeEl) badgeEl.textContent = '';
+
+        if (appState.selectedNode === id) {
+          el.classList.add('is-selected');
+        }
+
+        if (appState.activeFlow !== 'none') {
+          const stepIdx = flow.steps.findIndex(s => s.node === id);
+          if (stepIdx !== -1) {
+            el.classList.add('is-flow-active');
+            if (badgeEl) badgeEl.textContent = `STEP ${stepIdx + 1}`;
+          } else {
+            el.classList.add('is-dimmed');
+          }
+        } else if (appState.fdeZone && id === 'layer-1') {
+          el.classList.add('is-dimmed');
+        }
+      });
+
+      // 4. Connectors
+      ALL_CONNS.forEach(cid => {
+        const el = document.getElementById(cid);
+        if (el) el.classList.toggle('is-active', flow.connectors.includes(cid));
+      });
+
+      // 5. Inline Step Legend
+      const legendBar = document.getElementById('flow-legend-bar');
+      const stepsList = document.getElementById('flow-steps-list');
+      if (appState.activeFlow === 'none') {
+        legendBar.classList.remove('visible');
+        stepsList.innerHTML = '';
+      } else {
+        legendBar.classList.add('visible');
+        stepsList.innerHTML = flow.steps.map((s, idx) => {
+          const cleanLabel = s.label.replace(/^\d+\.\s*/, '');
+          const arrow = idx < flow.steps.length - 1 ? '<span class="step-arrow">→</span>' : '';
+          return `<span class="step-pill"><span class="step-num">${idx + 1}</span>${cleanLabel}</span>${arrow}`;
+        }).join('');
+      }
+    }
+
+    function toggleFdeZone() {
+      appState.fdeZone = !appState.fdeZone;
+      renderState();
+    }
+
+    function setFlow(flowKey) {
+      appState.activeFlow = flowKey;
+      renderState();
+    }
+
+    // =========================================================================
+    // 3. INTERACTIVE INSPECTOR DRAWER
+    // =========================================================================
+    function openInspector(nodeId) {
+      const data = ARCH_META[nodeId];
+      if (!data) return;
+
+      appState.selectedNode = nodeId;
+      renderState();
+
+      const tagEl = document.getElementById('insp-layer-tag');
+      tagEl.textContent = data.tag;
+      tagEl.style.background = data.accent + '26';
+      tagEl.style.color = data.accent;
+      tagEl.style.border = `1px solid ${data.accent}70`;
+
+      const roleEl = document.getElementById('insp-role-tag');
+      roleEl.textContent = data.role;
+      if (data.role === 'Foundational Awareness') {
+        roleEl.style.background = 'rgba(212, 175, 55, 0.16)';
+        roleEl.style.color = '#FDE68A';
+        roleEl.style.borderColor = 'rgba(212, 175, 55, 0.4)';
+      } else {
+        roleEl.style.background = 'rgba(56, 189, 248, 0.15)';
+        roleEl.style.color = '#7DD3FC';
+        roleEl.style.borderColor = 'rgba(56, 189, 248, 0.35)';
+      }
+
+      document.getElementById('insp-title').textContent = data.title;
+
+      const body = document.getElementById('inspector-body');
+      body.innerHTML = `
+        <div>
+          <div class="insp-section-label">Architectural Purpose</div>
+          <p class="insp-purpose">${data.purpose}</p>
+        </div>
+
+        <div>
+          <div class="insp-section-label">Core Components &amp; Production Stack</div>
+          <ul class="insp-list">
+            ${data.components.map(c => `
+              <li class="insp-list-item">
+                <span class="insp-bullet" style="background: ${data.accent};"></span>
+                <span>${c}</span>
+              </li>
+            `).join('')}
+          </ul>
+        </div>
+
+        <div>
+          <div class="insp-section-label">Real-World Production Pitfalls</div>
+          <ul class="insp-list">
+            ${data.pitfalls.map(p => `
+              <li class="insp-list-item pitfall-item">
+                <span style="color: #FB7185; font-weight: 800; flex-shrink: 0;">!</span>
+                <span>${p}</span>
+              </li>
+            `).join('')}
+          </ul>
+        </div>
+
+        <div>
+          <div class="insp-section-label">Architecture &amp; Interview Talking Points</div>
+          <ul class="insp-list">
+            ${data.talkingPoints.map(t => `
+              <li class="insp-list-item interview-item">
+                <span style="color: #38BDF8; font-weight: 800; flex-shrink: 0;">◆</span>
+                <span>${t}</span>
+              </li>
+            `).join('')}
+          </ul>
+        </div>
+      `;
+
+      document.getElementById('inspector-backdrop').classList.add('open');
+      document.getElementById('inspector-drawer').classList.add('open');
+    }
+
+    function closeInspector() {
+      appState.selectedNode = null;
+      renderState();
+      document.getElementById('inspector-backdrop').classList.remove('open');
+      document.getElementById('inspector-drawer').classList.remove('open');
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeInspector();
+    });
+
+    // =========================================================================
+    // 4. TOAST FEEDBACK (Zero alert())
+    // =========================================================================
+    let toastTimeout = null;
+    function showToast(message) {
+      const toast = document.getElementById('toast');
+      document.getElementById('toast-text').textContent = message;
+      toast.classList.add('show');
+      clearTimeout(toastTimeout);
+      toastTimeout = setTimeout(() => toast.classList.remove('show'), 3200);
+    }
+
+    // =========================================================================
+    // 5. PURE-VECTOR NATIVE SVG EXPORT ENGINE (1600x1050, ZERO foreignObject)
+    //    Cleanly editable in Canva, Figma, Illustrator, and GitHub READMEs
+    // =========================================================================
+    function xmlEsc(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function buildPureVectorSVG() {
+      const W = 1600;
+      const H = 1050;
+      const sans = "'Inter', 'Segoe UI', Arial, sans-serif";
+      const mono = "'JetBrains Mono', 'Consolas', monospace";
+
+      function svgChip(x, y, w, h, title, sub, fill, stroke, titleColor = '#F1F5F9', subColor = '#94A3B8', isBold = false) {
+        let out = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`;
+        out += `<text x="${x + 12}" y="${y + 20}" font-family="${sans}" font-size="11.5" font-weight="${isBold ? '700' : '600'}" fill="${titleColor}">${xmlEsc(title)}</text>`;
+        if (sub) {
+          out += `<text x="${x + 12}" y="${y + 37}" font-family="${sans}" font-size="10" font-weight="400" fill="${subColor}">${xmlEsc(sub)}</text>`;
+        }
+        return out;
+      }
+
+      function svgLayerHeader(x, y, tag, title, accent, rightPill = '') {
+        let out = `
+          <rect x="${x + 16}" y="${y + 12}" width="32" height="20" rx="5" fill="${accent}" fill-opacity="0.2" stroke="${accent}" stroke-opacity="0.6" stroke-width="1"/>
+          <text x="${x + 32}" y="${y + 26}" text-anchor="middle" font-family="${mono}" font-size="11" font-weight="700" fill="${accent}">${xmlEsc(tag)}</text>
+          <text x="${x + 58}" y="${y + 26}" font-family="${sans}" font-size="14.5" font-weight="700" fill="#F8FAFC">${xmlEsc(title)}</text>
+        `;
+        if (rightPill) {
+          out += `
+            <rect x="${x + 732}" y="${y + 12}" width="168" height="20" rx="10" fill="${accent}" fill-opacity="0.14" stroke="${accent}" stroke-opacity="0.45" stroke-width="1"/>
+            <text x="${x + 816}" y="${y + 25.5}" text-anchor="middle" font-family="${mono}" font-size="9.5" font-weight="700" fill="${accent}">${xmlEsc(rightPill)}</text>
+          `;
+        }
+        return out;
+      }
+
+      function svgConnector(yTop, label) {
+        const cx = 800;
+        return `
+          <line x1="${cx}" y1="${yTop}" x2="${cx}" y2="${yTop + 22}" stroke="#475569" stroke-width="1.4"/>
+          <polygon points="${cx - 4},${yTop + 5} ${cx + 4},${yTop + 5} ${cx},${yTop}" fill="#64748B"/>
+          <polygon points="${cx - 4},${yTop + 17} ${cx + 4},${yTop + 17} ${cx},${yTop + 22}" fill="#64748B"/>
+          <rect x="${cx - 190}" y="${yTop + 2}" width="380" height="18" rx="4" fill="#0B1020"/>
+          <text x="${cx}" y="${yTop + 14}" text-anchor="middle" font-family="${mono}" font-size="10" fill="#94A3B8">${xmlEsc(label)}</text>
+        `;
+      }
+
+      const leftX = 48, leftW = 268;
+      const centerX = 342, centerW = 916;
+      const rightX = 1284, rightW = 268;
+
+      const p = [];
+      p.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`);
+      p.push(`
+        <defs>
+          <pattern id="gridDots" width="24" height="24" patternUnits="userSpaceOnUse">
+            <circle cx="2" cy="2" r="1" fill="#94A3B8" fill-opacity="0.16"/>
+          </pattern>
+          <linearGradient id="bgGlow" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#0E1730"/>
+            <stop offset="50%" stop-color="#0B1020"/>
+            <stop offset="100%" stop-color="#111226"/>
+          </linearGradient>
+        </defs>
+      `);
+
+      // Background
+      p.push(`<rect width="${W}" height="${H}" fill="url(#bgGlow)"/>`);
+      p.push(`<rect width="${W}" height="${H}" fill="url(#gridDots)"/>`);
+
+      // Header
+      p.push(`
+        <text x="48" y="45" font-family="${sans}" font-size="24" font-weight="800" fill="#FFFFFF">2026 Enterprise FDE AI Architecture</text>
+        <rect x="498" y="26" width="142" height="22" rx="11" fill="#0EA5E9" fill-opacity="0.15" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="569" y="41" text-anchor="middle" font-family="${mono}" font-size="10" font-weight="700" fill="#7DD3FC">REFERENCE BLUEPRINT</text>
+        <text x="48" y="67" font-family="${sans}" font-size="12.5" fill="#94A3B8">Reference Blueprint for Production Forward Deployed &amp; Applied AI Systems</text>
+      `);
+
+      // Optional FDE Ownership Zone indicator (mirrors active UI toggle)
+      if (appState.fdeZone) {
+        p.push(`
+          <rect x="30" y="92" width="1540" height="764" rx="18" fill="#0F172A" fill-opacity="0.32" stroke="#38BDF8" stroke-opacity="0.6" stroke-width="1.6" stroke-dasharray="8 6"/>
+          <rect x="56" y="80" width="430" height="24" rx="12" fill="#0B1020" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.2"/>
+          <circle cx="72" cy="92" r="3.5" fill="#38BDF8"/>
+          <text x="84" y="96" font-family="${mono}" font-size="10" font-weight="700" fill="#7DD3FC">CORE FDE OWNERSHIP ZONE · LAYERS 2–6 + PILLARS</text>
+        `);
+      }
+
+      // LEFT PILLAR: LLMOps, Evals & Telemetry
+      p.push(`
+        <rect x="${leftX}" y="118" width="${leftW}" height="718" rx="14" fill="#111827" stroke="#10B981" stroke-opacity="0.55" stroke-width="1.5"/>
+        <circle cx="${leftX + 22}" cy="142" r="4.5" fill="#10B981"/>
+        <text x="${leftX + 34}" y="146" font-family="${mono}" font-size="10" font-weight="700" fill="#34D399">LEFT PILLAR</text>
+        <text x="${leftX + 18}" y="172" font-family="${sans}" font-size="15" font-weight="700" fill="#FFFFFF">LLMOps, Evals &amp;</text>
+        <text x="${leftX + 18}" y="191" font-family="${sans}" font-size="15" font-weight="700" fill="#FFFFFF">Telemetry</text>
+      `);
+
+      const leftCards = [
+        { t: 'Continuous Evals', s1: 'Golden Sets, CI/CD Eval Gates,', s2: 'RAGAS / DeepEval, Red-Teaming', hi: true },
+        { t: 'Prompt & Agent Versioning', s1: 'Immutable registries, A/B', s2: 'rollouts & shadow traffic', hi: false },
+        { t: 'IaC & Dev-CI-Prod Pipelines', s1: 'Terraform / Bicep, repeatable', s2: 'container & pipeline builds', hi: false },
+        { t: 'OpenTelemetry GenAI Tracing', s1: 'End-to-end spans across', s2: 'LLM, RAG, MCP & A2A calls', hi: false }
+      ];
+      leftCards.forEach((c, i) => {
+        const cy = 218 + i * 144;
+        const fill = c.hi ? '#064E3B' : '#0F172A';
+        const stroke = c.hi ? '#10B981' : '#334155';
+        p.push(`
+          <rect x="${leftX + 16}" y="${cy}" width="${leftW - 32}" height="122" rx="10" fill="${fill}" fill-opacity="${c.hi ? '0.45' : '0.92'}" stroke="${stroke}" stroke-width="1.2"/>
+          <text x="${leftX + 30}" y="${cy + 34}" font-family="${sans}" font-size="12.5" font-weight="700" fill="${c.hi ? '#A7F3D0' : '#F1F5F9'}">${xmlEsc(c.t)}</text>
+          <text x="${leftX + 30}" y="${cy + 60}" font-family="${sans}" font-size="11" fill="#94A3B8">${xmlEsc(c.s1)}</text>
+          <text x="${leftX + 30}" y="${cy + 78}" font-family="${sans}" font-size="11" fill="#94A3B8">${xmlEsc(c.s2)}</text>
+        `);
+      });
+
+      // RIGHT PILLAR: Zero-Trust Security, Governance & FinOps
+      p.push(`
+        <rect x="${rightX}" y="118" width="${rightW}" height="718" rx="14" fill="#111827" stroke="#A855F7" stroke-opacity="0.55" stroke-width="1.5"/>
+        <circle cx="${rightX + 22}" cy="142" r="4.5" fill="#A855F7"/>
+        <text x="${rightX + 34}" y="146" font-family="${mono}" font-size="10" font-weight="700" fill="#C084FC">RIGHT PILLAR</text>
+        <text x="${rightX + 18}" y="172" font-family="${sans}" font-size="15" font-weight="700" fill="#FFFFFF">Zero-Trust Security,</text>
+        <text x="${rightX + 18}" y="191" font-family="${sans}" font-size="15" font-weight="700" fill="#FFFFFF">Governance &amp; FinOps</text>
+      `);
+
+      const rightCards = [
+        { t: 'Identity & Access', s1: 'Entra ID, OAuth2, mTLS,', s2: 'Managed Identities', hi: true },
+        { t: 'VNet & Private Endpoints', s1: 'Zero public egress & private', s2: 'VPC network boundaries', hi: false },
+        { t: 'I/O Guardrails & PII Scrubbing', s1: 'Prompt injection defense &', s2: 'real-time DLP redaction', hi: false },
+        { t: 'Immutable Audit Logs', s1: 'Full prompt/tool replayability', s2: 'for regulatory compliance', hi: false },
+        { t: 'Per-Workflow FinOps', s1: 'Token & GPU cost attribution', s2: 'per team and workflow', hi: false }
+      ];
+      rightCards.forEach((c, i) => {
+        const cy = 218 + i * 118;
+        const fill = c.hi ? '#581C87' : '#0F172A';
+        const stroke = c.hi ? '#A855F7' : '#334155';
+        p.push(`
+          <rect x="${rightX + 16}" y="${cy}" width="${rightW - 32}" height="102" rx="10" fill="${fill}" fill-opacity="${c.hi ? '0.4' : '0.92'}" stroke="${stroke}" stroke-width="1.2"/>
+          <text x="${rightX + 30}" y="${cy + 30}" font-family="${sans}" font-size="12.5" font-weight="700" fill="${c.hi ? '#E9D5FF' : '#F1F5F9'}">${xmlEsc(c.t)}</text>
+          <text x="${rightX + 30}" y="${cy + 54}" font-family="${sans}" font-size="11" fill="#94A3B8">${xmlEsc(c.s1)}</text>
+          <text x="${rightX + 30}" y="${cy + 71}" font-family="${sans}" font-size="11" fill="#94A3B8">${xmlEsc(c.s2)}</text>
+        `);
+      });
+
+      // LAYER 6: Applications & Surfaces (y=118, h=110)
+      const y6 = 118;
+      p.push(`<rect x="${centerX}" y="${y6}" width="${centerW}" height="110" rx="14" fill="#111827" stroke="#6366F1" stroke-opacity="0.6" stroke-width="1.5"/>`);
+      p.push(svgLayerHeader(centerX, y6, 'L6', 'Applications & Surfaces', '#818CF8'));
+      p.push(svgChip(centerX + 16, y6 + 46, 212, 50, 'Internal Copilots', 'Slack, Teams & internal portals', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 240, y6 + 46, 212, 50, 'Vertical Enterprise Apps', 'Domain workflows (KYC, Legal)', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 464, y6 + 46, 212, 50, 'IDE / CLI Clients', 'Developer surfaces & MCP tools', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 688, y6 + 46, 212, 50, 'Headless Workflows', 'Event-driven zero-UI pipelines', '#1E1B4B', '#6366F1', '#E0E7FF', '#A5B4FC', true));
+
+      p.push(svgConnector(y6 + 110, 'User Requests / Event Triggers & Streamed Responses'));
+
+      // LAYER 5: Agent Orchestration & Protocols (y=250, h=144) — 3 Sub-blocks
+      const y5 = 250;
+      p.push(`<rect x="${centerX}" y="${y5}" width="${centerW}" height="144" rx="14" fill="#111827" stroke="#3B82F6" stroke-opacity="0.65" stroke-width="1.5"/>`);
+      p.push(svgLayerHeader(centerX, y5, 'L5', 'Agent Orchestration & Protocols', '#60A5FA'));
+
+      // Sub-block 1: Orchestration
+      p.push(`
+        <rect x="${centerX + 16}" y="${y5 + 46}" width="298" height="82" rx="10" fill="#0F172A" stroke="#334155" stroke-width="1.2"/>
+        <text x="${centerX + 28}" y="${y5 + 68}" font-family="${sans}" font-size="12" font-weight="700" fill="#F8FAFC">Orchestration</text>
+        <text x="${centerX + 28}" y="${y5 + 88}" font-family="${sans}" font-size="10.2" fill="#94A3B8">Durable State Graphs (LangGraph, Foundry),</text>
+        <text x="${centerX + 28}" y="${y5 + 104}" font-family="${sans}" font-size="10.2" fill="#94A3B8">Deterministic Fallbacks &amp; HITL Gates</text>
+      `);
+      // Sub-block 2: MCP (Vertical)
+      p.push(`
+        <rect x="${centerX + 326}" y="${y5 + 46}" width="280" height="82" rx="10" fill="#172554" stroke="#3B82F6" stroke-width="1.3"/>
+        <text x="${centerX + 338}" y="${y5 + 68}" font-family="${sans}" font-size="12" font-weight="700" fill="#DBEAFE">MCP (Vertical ↓)</text>
+        <text x="${centerX + 338}" y="${y5 + 88}" font-family="${sans}" font-size="10.2" fill="#93C5FD">Stateless Agent-to-Tool &amp; Agent-to-Data</text>
+        <text x="${centerX + 338}" y="${y5 + 104}" font-family="${sans}" font-size="10.2" fill="#93C5FD">connectivity decoupling backend APIs</text>
+      `);
+      // Sub-block 3: A2A v1.0 (Horizontal)
+      p.push(`
+        <rect x="${centerX + 618}" y="${y5 + 46}" width="282" height="82" rx="10" fill="#1E1B4B" stroke="#818CF8" stroke-width="1.3"/>
+        <text x="${centerX + 630}" y="${y5 + 68}" font-family="${sans}" font-size="12" font-weight="700" fill="#E0E7FF">A2A v1.0 (Horizontal ↔)</text>
+        <text x="${centerX + 630}" y="${y5 + 88}" font-family="${sans}" font-size="10.2" fill="#A5B4FC">Cross-Agent Discovery (agent.json Cards)</text>
+        <text x="${centerX + 630}" y="${y5 + 104}" font-family="${sans}" font-size="10.2" fill="#A5B4FC">&amp; Stateful Multi-Agent Task Delegation</text>
+      `);
+
+      p.push(svgConnector(y5 + 144, 'MCP Tool Calls · Grounded Context & Memory Assembly'));
+
+      // LAYER 4: Context, Memory & Retrieval (y=416, h=116)
+      const y4 = 416;
+      p.push(`<rect x="${centerX}" y="${y4}" width="${centerW}" height="116" rx="14" fill="#111827" stroke="#06B6D4" stroke-opacity="0.6" stroke-width="1.5"/>`);
+      p.push(svgLayerHeader(centerX, y4, 'L4', 'Context, Memory & Retrieval', '#22D3EE'));
+      p.push(svgChip(centerX + 16, y4 + 48, 212, 52, 'Hybrid Search', 'Vector + BM25 + Reranking', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 240, y4 + 48, 212, 52, 'GraphRAG', 'Entity linking & multi-hop', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 464, y4 + 48, 212, 52, 'Query-Time ACL Trimming', 'Live RBAC token filtering', '#083344', '#06B6D4', '#CFFAFE', '#67E8F9', true));
+      p.push(svgChip(centerX + 688, y4 + 48, 212, 52, 'Session & Org Memory', 'Vendor-neutral state store', '#0F172A', '#334155'));
+
+      p.push(svgConnector(y4 + 116, 'Indexed Chunks, Embeddings & Synced ACL Metadata'));
+
+      // LAYER 3: Systems of Record & Ingestion (y=554, h=116)
+      const y3 = 554;
+      p.push(`<rect x="${centerX}" y="${y3}" width="${centerW}" height="116" rx="14" fill="#111827" stroke="#F59E0B" stroke-opacity="0.6" stroke-width="1.5"/>`);
+      p.push(svgLayerHeader(centerX, y3, 'L3', 'Systems of Record & Ingestion', '#FBBF24'));
+      p.push(svgChip(centerX + 16, y3 + 48, 212, 52, 'Enterprise Sources', 'SQL/Postgres, SharePoint, ERP', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 240, y3 + 48, 212, 52, 'Layout-Aware Parsing', 'Tables & structural chunking', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 464, y3 + 48, 212, 52, 'Incremental Sync & Deletes', 'CDC / Webhooks (no ghosts)', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 688, y3 + 48, 212, 52, 'Source Permission Sync', 'Mirrors AD / SharePoint ACLs', '#451A03', '#F59E0B', '#FEF3C7', '#FCD34D', true));
+
+      p.push(svgConnector(y3 + 116, 'Embedding Requests · Model Routing & Inference Traffic'));
+
+      // LAYER 2: AI Gateway, Routing & Serving (y=692, h=116)
+      const y2 = 692;
+      p.push(`<rect x="${centerX}" y="${y2}" width="${centerW}" height="116" rx="14" fill="#111827" stroke="#F43F5E" stroke-opacity="0.6" stroke-width="1.5"/>`);
+      p.push(svgLayerHeader(centerX, y2, 'L2', 'AI Gateway, Routing & Serving', '#FB7185'));
+      p.push(svgChip(centerX + 16, y2 + 48, 212, 52, 'Model Router', 'Fast SLMs vs. Frontier LLMs', '#4C0519', '#F43F5E', '#FFE4E6', '#FDA4AF', true));
+      p.push(svgChip(centerX + 240, y2 + 48, 212, 52, 'Semantic Caching', 'Sub-second repeat responses', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 464, y2 + 48, 212, 52, 'Rate Limiting & Failover', 'Multi-region / provider fallback', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 688, y2 + 48, 212, 52, 'Serving Engines', 'vLLM, TensorRT-LLM, Managed', '#0F172A', '#334155'));
+
+      // Connector 2 <-> 1
+      p.push(svgConnector(856, 'GPU Execution · Model Weights & Hardware Accelerators'));
+
+      // LAYER 1: Compute & Foundation Models (y=882, h=116)
+      const y1 = 882;
+      const l1Opacity = appState.fdeZone ? '0.72' : '1';
+      p.push(`<g opacity="${l1Opacity}">`);
+      p.push(`<rect x="${centerX}" y="${y1}" width="${centerW}" height="116" rx="14" fill="#111827" stroke="#D4AF37" stroke-opacity="0.55" stroke-width="1.5"/>`);
+      p.push(svgLayerHeader(centerX, y1, 'L1', 'Compute & Foundation Models', '#EAB308', appState.fdeZone ? 'FOUNDATIONAL AWARENESS' : ''));
+      p.push(svgChip(centerX + 16, y1 + 48, 212, 52, 'Cloud GPUs / TPUs', 'Elastic inference clusters', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 240, y1 + 48, 212, 52, 'On-Prem & Local / Edge', 'Air-gapped racks & Ollama', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 464, y1 + 48, 212, 52, 'Frontier & Open SLMs', 'Reasoning & compact models', '#0F172A', '#334155'));
+      p.push(svgChip(centerX + 688, y1 + 48, 212, 52, 'Embeddings & LoRA', 'Domain encoders & adapters', '#0F172A', '#334155'));
+      p.push(`</g>`);
+
+      // Footer Legend
+      p.push(`
+        <text x="48" y="1030" font-family="${mono}" font-size="10.5" fill="#64748B">MCP = Vertical (Agent ↔ Tool/Data)   |   A2A v1.0 = Horizontal (Agent ↔ Agent)   |   ACL Trimming = Query-Time Security</text>
+        <text x="1552" y="1030" text-anchor="end" font-family="${mono}" font-size="10.5" fill="#64748B">2026 Enterprise FDE AI Architecture</text>
+      `);
+
+      p.push(`</svg>`);
+      return p.join('\n');
+    }
+
+    function exportSVG() {
+      try {
+        const svgContent = buildPureVectorSVG();
+        const blob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'enterprise-fde-ai-architecture-2026.svg';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast('Downloaded pure-vector SVG (1600×1050) ready for Canva & Figma.');
+      } catch (err) {
+        console.error(err);
+        showToast('Unable to export SVG.');
+      }
+    }
+
+    function exportPNG() {
+      try {
+        const svgContent = buildPureVectorSVG();
+        const svgBlob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(svgBlob);
+        const img = new Image();
+        img.onload = function () {
+          const canvas = document.createElement('canvas');
+          canvas.width = 3200;
+          canvas.height = 2100;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#0B1020';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(url);
+
+          canvas.toBlob((pngBlob) => {
+            const pngUrl = URL.createObjectURL(pngBlob);
+            const link = document.createElement('a');
+            link.href = pngUrl;
+            link.download = 'enterprise-fde-ai-architecture-2026.png';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+            showToast('Downloaded crisp 2x PNG (3200×2100).');
+          }, 'image/png');
+        };
+        img.onerror = function () {
+          URL.revokeObjectURL(url);
+          showToast('Unable to render PNG.');
+        };
+        img.src = url;
+      } catch (err) {
+        console.error(err);
+        showToast('Unable to export PNG.');
+      }
+    }
+
+    // Initialize on load
+    window.addEventListener('DOMContentLoaded', () => {
+      renderState();
+    });
+  </script>
+</body>
+</html>

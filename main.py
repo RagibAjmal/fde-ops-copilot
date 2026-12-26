@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
+
+load_dotenv()
+
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -29,16 +32,45 @@ from pydantic import BaseModel, Field
 
 from chunker import ChunkingResult, chunk_parsed_document
 from embeddings import (
-    EmbeddingUpstreamError,
     LocalEmbeddingClient,
     cosine_similarity,
 )
 
-from vector_store import QdrantVectorStore, VectorSearchHit
 from rag import RAGQueryRequest, RAGQueryResponse, run_rag_query
-from hybrid_search import BM25Index, HybridSearchHit, reciprocal_rank_fusion
+from reranker import FlashRankReranker, RerankedHit
 
-load_dotenv()
+from typing import Annotated
+from fastapi import Depends, Form
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlmodel import Session
+from auth import (
+    AUTH_MODE,
+    AuthenticatedUser,
+    CreateUserRequest,
+    DocAccessRole,
+    TokenResponse,
+    authenticate_user,
+    create_access_token,
+    create_user,
+    get_current_user,
+    require_roles,
+    seed_demo_users,
+    validate_doc_access_role,
+)
+from database import get_session
+from vector_store import (
+    VectorSearchHit,
+    close_qdrant_client,
+    delete_document_chunks,
+    get_qdrant_client,
+    get_vector_store_stats as read_vector_store_stats,
+    search_bm25,
+    search_hybrid,
+    search_vector,
+    set_document_access_role,
+    upsert_document_chunks,
+)
+
 
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:11434/v1")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "ollama")
@@ -57,9 +89,7 @@ UPLOADS_DIR = Path("uploads")  # reuse your existing uploads Path constant if al
 
 embed_client = LocalEmbeddingClient()
 
-vector_store = QdrantVectorStore()
-
-bm25_index = BM25Index()
+reranker = FlashRankReranker()
 
 llm = ResilientLLMClient(
     base_url=LLM_BASE_URL,
@@ -73,14 +103,15 @@ llm = ResilientLLMClient(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    vector_store.init()
-    bm25_index.refresh_from_vector_store(vector_store)
+    get_qdrant_client()
+    seed_demo_users()
+    reranker.init()
     try:
         yield
     finally:
-        vector_store.close()
+        close_qdrant_client()
 
-app = FastAPI(title="FDE Ops Copilot", version="0.12.0", lifespan=lifespan)
+app = FastAPI(title="FDE Ops Copilot", version="0.15.0", lifespan=lifespan)
 
 app.middleware("http")(rate_limit_middleware)
 app.middleware("http")(request_logging_middleware)
@@ -116,6 +147,8 @@ class UploadResponse(BaseModel):
     char_count: int
     warnings: list[str]
     preview: str
+    access_role: str = "public"
+    uploaded_by: str | None = None
 
 class DocumentSummary(BaseModel):
     doc_id: str
@@ -226,11 +259,13 @@ async def _index_single_doc(
     chunk_overlap: int,
 ) -> IndexDocumentResponse:
     parsed = _load_parsed_sidecar(doc_id)
+    doc_access_role = validate_doc_access_role(parsed.get("access_role", "public"))
     chunked = chunk_parsed_document(
         parsed,
         doc_id=doc_id,
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
+        extra_metadata={"access_role": doc_access_role},
     )
     if not chunked.chunks:
         raise HTTPException(
@@ -243,8 +278,21 @@ async def _index_single_doc(
     embed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     t1 = time.perf_counter()
-    result = vector_store.upsert_chunks(chunked.chunks, vectors, replace_doc=True)
-    bm25_index.refresh_from_vector_store(vector_store)
+    result = upsert_document_chunks(
+        doc_id=chunked.doc_id,
+        filename=chunked.filename,
+        chunks=[
+            {
+                "chunk_id": chunk.chunk_id,
+                "page": chunk.page_number,
+                "chunk_index": chunk.chunk_index,
+                "text": chunk.text,
+            }
+            for chunk in chunked.chunks
+        ],
+        embeddings=vectors,
+        access_role=doc_access_role,
+    )
     upsert_ms = round((time.perf_counter() - t1) * 1000.0, 2)
 
     return IndexDocumentResponse(
@@ -252,8 +300,8 @@ async def _index_single_doc(
         filename=chunked.filename,
         total_pages=chunked.total_pages,
         total_chunks=chunked.total_chunks,
-        deleted_previous_chunks=result["deleted_previous"],
-        upserted_chunks=result["upserted"],
+        deleted_previous_chunks=result["deleted_previous_chunks"],
+        upserted_chunks=result["upserted_chunks"],
         dimensions=len(vectors[0]),
         embed_latency_ms=embed_ms,
         upsert_latency_ms=upsert_ms,
@@ -334,7 +382,17 @@ async def chat_stream(req: ChatRequest):
 
 
 @app.post("/documents/upload", response_model=UploadResponse)
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(file: UploadFile = File(...),
+                          access_role: str = Form(default="public"),
+                          current_user: AuthenticatedUser = Depends(require_roles("engineer", "admin")),):
+
+    validated_role = validate_doc_access_role(access_role)
+    if validated_role == "admin" and current_user.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Only admins can upload documents tagged as access_role='admin'.",
+        )
+
     safe_name = Path(file.filename or "untitled.txt").name
     ext = Path(safe_name).suffix.lower()
 
@@ -358,14 +416,20 @@ async def upload_document(file: UploadFile = File(...)):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to parse document: {exc}")
 
-    # Save raw original + structured page-numbered JSON sidecar for RAG indexing
+    # Inject RBAC metadata into the parsed sidecar payload
+    parsed_payload = parsed.model_dump()
+    parsed_payload["access_role"] = validated_role
+    parsed_payload["uploaded_by"] = current_user.username
+
+    # Save raw original + enriched JSON sidecar ONCE (using UPLOAD_DIR)
     (UPLOAD_DIR / f"{doc_id}_{safe_name}").write_bytes(raw_bytes)
     (UPLOAD_DIR / f"{doc_id}.parsed.json").write_text(
-        parsed.model_dump_json(indent=2), encoding="utf-8"
+        json.dumps(parsed_payload, indent=2, ensure_ascii=False),
+        encoding="utf-8",
     )
 
     first_preview = parsed.pages[0].text[:250] if parsed.pages else ""
-    return UploadResponse(
+    return UploadResponse(  
         doc_id=doc_id,
         filename=safe_name,
         file_type=parsed.file_type,
@@ -374,6 +438,8 @@ async def upload_document(file: UploadFile = File(...)):
         char_count=parsed.char_count,
         warnings=parsed.warnings,
         preview=first_preview,
+        access_role=validated_role,
+        uploaded_by=current_user.username,
     )
 
 @app.post("/documents/{doc_id}/chunk-preview", response_model=ChunkingResult, tags=["RAG Prep"])
@@ -448,19 +514,22 @@ async def test_document_embeddings(doc_id: str, req: EmbedTestRequest):
 @app.get("/documents", response_model=list[DocumentSummary])
 async def list_documents():
     docs: list[DocumentSummary] = []
-    for meta_file in sorted(UPLOAD_DIR.glob("*.parsed.json")):
-        parsed = ParsedDocument.model_validate_json(meta_file.read_text(encoding="utf-8"))
+    for sidecar in sorted(UPLOADS_DIR.glob("*.parsed.json")):
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        doc_id = data.get("doc_id") or sidecar.name.removesuffix(".parsed.json")
         docs.append(
             DocumentSummary(
-                doc_id=parsed.doc_id,
-                filename=parsed.filename,
-                file_type=parsed.file_type,
-                page_count=parsed.page_count,
-                char_count=parsed.char_count,
+                            doc_id=doc_id,
+                            filename=data.get("filename", "unknown"),
+                            access_role=data.get("access_role", "public"),  # <-- NEW
+                            uploaded_by=data.get("uploaded_by", "unknown"),  # <-- NEW
+                            total_pages=len(data.get("pages", [])),
+                            file_type=data.get("file_type", "unknown"),
+                            page_count=len(data.get("pages", [])),
+                            char_count=sum(len(p.get("text", "")) for p in data.get("pages", [])),
             )
         )
-    return docs
-
+    return {"count": len(docs), "documents": docs}
 
 @app.post("/documents/{doc_id}/extract", response_model=ExtractionResponse)
 async def extract_from_document(doc_id: str):
@@ -532,7 +601,7 @@ async def assistant_query(req: AssistantQueryRequest):
     response_model=IndexDocumentResponse,
     tags=["RAG Vector Store"],
 )
-async def index_document(doc_id: str, req: ChunkPreviewRequest = ChunkPreviewRequest()):
+async def index_document(doc_id: str, req: ChunkPreviewRequest = ChunkPreviewRequest(), _: AuthenticatedUser = Depends(require_roles("engineer", "admin"))):
     """Chunk, embed, and persist a parsed document into embedded Qdrant (./qdrant_data)."""
     if req.chunk_overlap >= req.chunk_size:
         raise HTTPException(
@@ -542,7 +611,7 @@ async def index_document(doc_id: str, req: ChunkPreviewRequest = ChunkPreviewReq
 
 
 @app.post("/documents/index-all", tags=["RAG Vector Store"])
-async def index_all_documents(req: ChunkPreviewRequest = ChunkPreviewRequest()):
+async def index_all_documents(req: ChunkPreviewRequest = ChunkPreviewRequest(), _: AuthenticatedUser = Depends(require_roles("engineer", "admin"))):
     """Index every *.parsed.json sidecar currently present in uploads/."""
     if req.chunk_overlap >= req.chunk_size:
         raise HTTPException(
@@ -565,14 +634,13 @@ async def index_all_documents(req: ChunkPreviewRequest = ChunkPreviewRequest()):
 @app.get("/vector-store/stats", tags=["RAG Vector Store"])
 async def get_vector_store_stats():
     """Inspect all documents and chunk counts currently persisted in ./qdrant_data."""
-    return vector_store.get_stats()
+    return read_vector_store_stats()
 
 
 @app.delete("/documents/{doc_id}/index", tags=["RAG Vector Store"])
-async def delete_document_index(doc_id: str):
+async def delete_document_index(doc_id: str, _: AuthenticatedUser = Depends(require_roles("engineer", "admin"))):
     """Remove a document's vectors from Qdrant (keeps raw file in uploads/)."""
-    deleted = vector_store.delete_document(doc_id)
-    bm25_index.refresh_from_vector_store(vector_store)
+    deleted = delete_document_chunks(doc_id)
     if deleted == 0:
         raise HTTPException(
             status_code=404,
@@ -581,36 +649,6 @@ async def delete_document_index(doc_id: str):
     return {"doc_id": doc_id, "deleted_chunks": deleted}
 
 
-@app.post(
-    "/search/vector",
-    response_model=VectorSearchResponse,
-    tags=["RAG Vector Store"],
-)
-async def search_vectors(req: VectorSearchRequest):
-    """Embed only the query and search all persisted chunks in embedded Qdrant."""
-    t0 = time.perf_counter()
-    query_vector = await embed_client.embed_query(req.query)
-    embed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
-    t1 = time.perf_counter()
-    hits = vector_store.search(
-        query_vector,
-        top_k=req.top_k,
-        doc_id=req.doc_id,
-        score_threshold=req.score_threshold,
-    )
-    search_ms = round((time.perf_counter() - t1) * 1000.0, 2)
-
-    return VectorSearchResponse(
-        query=req.query,
-        top_k=req.top_k,
-        doc_id_filter=req.doc_id,
-        score_threshold=req.score_threshold,
-        embed_latency_ms=embed_ms,
-        search_latency_ms=search_ms,
-        total_hits=len(hits),
-        hits=hits,
-    )
 
 async def _rag_llm_generate(
     messages: list[dict[str, str]],
@@ -634,7 +672,7 @@ async def _rag_llm_generate(
         else:
             text = str(getattr(payload, "content", getattr(payload, "text", payload)))
         model_name = (
-            getattr(meta, "model", None)
+            getattr(meta, "model_used", None)
             or getattr(payload, "model", None)
             or fallback_model
         )
@@ -652,7 +690,7 @@ async def _rag_llm_generate(
     return text, str(model_name)
 
 @app.post("/rag/query", response_model=RAGQueryResponse, tags=["RAG"])
-async def rag_query(req: RAGQueryRequest):
+async def rag_query(req: RAGQueryRequest, current_user: AuthenticatedUser = Depends(get_current_user)):
     """
     End-to-end cited RAG:
     1) Embed query with nomic-embed-text
@@ -663,9 +701,12 @@ async def rag_query(req: RAGQueryRequest):
     return await run_rag_query(
         req,
         embed_client=embed_client,
-        vector_store=vector_store,
         llm_generate=_rag_llm_generate,
-        bm25_index=bm25_index,
+        search_vector=search_vector,
+        search_bm25=search_bm25,
+        search_hybrid=search_hybrid,
+        reranker=reranker,
+        allowed_roles=current_user.allowed_doc_roles,
     )
 
 class BM25SearchRequest(BaseModel):
@@ -692,66 +733,178 @@ class HybridSearchResponse(BaseModel):
     embed_latency_ms: float
     search_latency_ms: float
     total_hits: int
-    hits: list[HybridSearchHit]
+    hits: list[VectorSearchHit]
 
 
-@app.post("/search/bm25", tags=["RAG Vector Store"])
-async def search_bm25(req: BM25SearchRequest):
-    """Pure-Python lexical Okapi BM25 search (0 ms embedding overhead)."""
-    t0 = time.perf_counter()
-    hits = bm25_index.search(req.query, top_k=req.top_k, doc_id=req.doc_id)
-    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+class RerankSearchRequest(BaseModel):
+    query: str = Field(..., min_length=2, max_length=500)
+    top_k: int = Field(default=4, ge=1, le=10)
+    candidates: int = Field(default=12, ge=2, le=30)
+    doc_id: str | None = None
+    score_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
+    enable_rewrite: bool = False
+    chat_history: list[str] = Field(default_factory=list)
+
+
+class RerankSearchResponse(BaseModel):
+    original_query: str
+    search_query: str
+    rerank_model: str
+    stage1_candidates: int
+    rewrite_latency_ms: float
+    embed_latency_ms: float
+    search_latency_ms: float
+    rerank_latency_ms: float
+    hits: list[RerankedHit]
+
+
+
+@app.post("/auth/token", response_model=TokenResponse, tags=["Auth & RBAC"])
+async def login_for_access_token(
+    form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
+    session: Annotated[Session, Depends(get_session)],
+):
+    """Local dev OAuth2 login issuing a signed PyJWT Bearer token (disabled in OIDC mode)."""
+    if AUTH_MODE != "local":
+        raise HTTPException(
+            status_code=400,
+            detail="Local password login is disabled when AUTH_MODE=oidc. Use your SSO IdP.",
+        )
+
+    user = authenticate_user(session, form_data.username, form_data.password)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if user.disabled:
+        raise HTTPException(status_code=403, detail="User account is disabled.")
+
+    token, expires_in = create_access_token(user)
+    return TokenResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_in_seconds=expires_in,
+        role=user.role,
+        allowed_doc_roles=user.allowed_doc_roles,
+    )
+
+
+@app.get("/auth/me", response_model=AuthenticatedUser, tags=["Auth & RBAC"])
+async def read_current_user(
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+):
+    """Inspect the active JWT user's role and allowed document sensitivity levels."""
+    return current_user
+
+
+@app.post("/auth/users", response_model=AuthenticatedUser, status_code=201, tags=["Auth & RBAC"])
+async def create_new_user(
+    req: CreateUserRequest,
+    session: Annotated[Session, Depends(get_session)],
+    _: Annotated[AuthenticatedUser, Depends(require_roles("admin"))],
+):
+    """Admin-only: provision a new Postgres user with an Argon2-hashed password."""
+    return create_user(session, req)
+
+class UpdateAccessRoleRequest(BaseModel):
+    access_role: DocAccessRole
+
+
+@app.patch("/documents/{doc_id}/access-role", tags=["Auth & RBAC"])
+async def update_document_access_role(
+    doc_id: str,
+    req: UpdateAccessRoleRequest,
+    current_user: Annotated[AuthenticatedUser, Depends(require_roles("admin"))],
+):
+    """
+    Admin-only: update access_role in both uploads/{doc_id}.parsed.json
+    and Qdrant payloads (instant, zero re-embedding), then refresh BM25.
+    """
+    safe_id = Path(doc_id).name
+    sidecar = UPLOADS_DIR / f"{safe_id}.parsed.json"
+    if not sidecar.exists():
+        raise HTTPException(status_code=404, detail=f"Document '{safe_id}' not found.")
+
+    parsed = json.loads(sidecar.read_text(encoding="utf-8"))
+    old_role = parsed.get("access_role", "public")
+    parsed["access_role"] = req.access_role
+    parsed["updated_by"] = current_user.username
+    sidecar.write_text(json.dumps(parsed, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    updated_chunks = set_document_access_role(safe_id, req.access_role)
+
+
     return {
-        "query": req.query,
-        "indexed_chunks": bm25_index.doc_count,
-        "vocab_size": bm25_index.vocab_size,
-        "search_latency_ms": elapsed_ms,
-        "total_hits": len(hits),
-        "hits": hits,
+        "doc_id": safe_id,
+        "filename": parsed.get("filename", "unknown"),
+        "previous_access_role": old_role,
+        "access_role": req.access_role,
+        "updated_qdrant_chunks": updated_chunks,
     }
 
-
-@app.post(
-    "/search/hybrid",
-    response_model=HybridSearchResponse,
-    tags=["RAG Vector Store"],
-)
-async def search_hybrid(req: HybridSearchRequest):
-    """Combine Qdrant semantic vector search + BM25 lexical search via RRF."""
-    t_embed = time.perf_counter()
-    query_vector = await embed_client.embed_query(req.query)
-    embed_ms = round((time.perf_counter() - t_embed) * 1000.0, 2)
-
-    t_search = time.perf_counter()
-    candidate_k = max(req.top_k * 2, 10)
-    vector_hits = vector_store.search(
-        query_vector,
-        top_k=candidate_k,
+@app.post("/search/vector", tags=["RAG Vector Store"])
+async def search_vectors(
+    req: VectorSearchRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    allowed_roles = current_user.allowed_doc_roles
+    query_vec = await embed_client.embed_query(req.query)
+    hits = search_vector(
+        query_embedding=query_vec,
+        top_k=req.top_k,
+        allowed_roles=allowed_roles,
         doc_id=req.doc_id,
         score_threshold=req.score_threshold,
     )
-    bm25_hits = bm25_index.search(
-        req.query,
-        top_k=candidate_k,
+    return {
+        "query": req.query,
+        "user_role": current_user.role,
+        "allowed_doc_roles": allowed_roles,
+        "results": hits,
+    }
+
+
+@app.post("/search/bm25", tags=["RAG Vector Store"])
+def search_bm25_endpoint(
+    req: BM25SearchRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    allowed_roles = current_user.allowed_doc_roles
+    hits = search_bm25(
+        query_text=req.query,
+        top_k=req.top_k,
+        allowed_roles=allowed_roles,
         doc_id=req.doc_id,
     )
-    fused = reciprocal_rank_fusion(
-        vector_hits,
-        bm25_hits,
-        top_k=req.top_k,
-        rrf_k=req.rrf_k,
-        vector_weight=req.vector_weight,
-        bm25_weight=req.bm25_weight,
-    )
-    search_ms = round((time.perf_counter() - t_search) * 1000.0, 2)
+    return {
+        "query": req.query,
+        "user_role": current_user.role,
+        "allowed_doc_roles": allowed_roles,
+        "results": hits,
+    }
 
-    return HybridSearchResponse(
-        query=req.query,
+
+@app.post("/search/hybrid", tags=["RAG Vector Store"])
+async def search_hybrid_endpoint(
+    req: HybridSearchRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    allowed_roles = current_user.allowed_doc_roles
+    query_vec = await embed_client.embed_query(req.query)
+    hits = search_hybrid(
+        query_text=req.query,
+        query_embedding=query_vec,
         top_k=req.top_k,
-        vector_candidates=len(vector_hits),
-        bm25_candidates=len(bm25_hits),
-        embed_latency_ms=embed_ms,
-        search_latency_ms=search_ms,
-        total_hits=len(fused),
-        hits=fused,
+        allowed_roles=allowed_roles,
+        doc_id=req.doc_id,
+        score_threshold=req.score_threshold,
     )
+    return {
+        "query": req.query,
+        "user_role": current_user.role,
+        "allowed_doc_roles": allowed_roles,
+        "results": hits,
+    }

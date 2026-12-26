@@ -1,16 +1,17 @@
-from __future__ import annotations
-
-import logging
 import os
-from pathlib import Path
-from typing import Any
+import time
+from typing import Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient, models
 
-from chunker import TextChunk
+QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY") or None
+COLLECTION_NAME = os.getenv("QDRANT_COLLECTION", "fde_ops_docs")
+VECTOR_SIZE = 768
+BM25_MODEL = "Qdrant/bm25"
 
-logger = logging.getLogger("fde_ops_copilot.vector_store")
+_client: Optional[QdrantClient] = None
 
 
 class VectorSearchHit(BaseModel):
@@ -22,254 +23,283 @@ class VectorSearchHit(BaseModel):
     page_number: int
     chunk_index: int
     text: str
+    access_role: str = "public"
+    matched_by: list[str] = Field(default_factory=list)
 
 
-class QdrantVectorStore:
-  
-    def __init__(
-        self,
-        path: str | None = None,
-        collection_name: str | None = None,
-        vector_size: int = 768,
-    ) -> None:
-        self.path = path or os.getenv("QDRANT_PATH", "./qdrant_data")
-        self.collection_name = collection_name or os.getenv(
-            "QDRANT_COLLECTION", "fde_ops_docs"
-        )
-        self.vector_size = vector_size
-        self._client: QdrantClient | None = None
+def get_qdrant_client() -> QdrantClient:
+    global _client
+    if _client is None:
+        _client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=30.0)
+        ensure_collection(_client)
+    return _client
 
-    def init(self) -> None:
-        """Open local Qdrant storage and ensure the collection exists."""
-        if self._client is not None:
-            return
 
-        Path(self.path).mkdir(parents=True, exist_ok=True)
-        self._client = QdrantClient(path=self.path)
-        self.ensure_collection(self.vector_size)
-        logger.info(
-            "Embedded Qdrant initialized at '%s' (collection='%s')",
-            self.path,
-            self.collection_name,
-        )
+def close_qdrant_client() -> None:
+    global _client
+    if _client is not None:
+        _client.close()
+        _client = None
 
-    @property
-    def client(self) -> QdrantClient:
-        if self._client is None:
-            self.init()
-        assert self._client is not None
-        return self._client
 
-    def close(self) -> None:
-        """Release the Windows file lock cleanly on FastAPI shutdown/reload."""
-        if self._client is not None:
-            try:
-                self._client.close()
-                logger.info("Embedded Qdrant client closed cleanly.")
-            finally:
-                self._client = None
-
-    def ensure_collection(self, vector_size: int) -> None:
-        if not self.client.collection_exists(self.collection_name):
-            self.client.create_collection(
-                collection_name=self.collection_name,
-                vectors_config=models.VectorParams(
-                    size=vector_size,
+def ensure_collection(client: QdrantClient) -> None:
+    if not client.collection_exists(COLLECTION_NAME):
+        client.create_collection(
+            collection_name=COLLECTION_NAME,
+            vectors_config={
+                "dense": models.VectorParams(
+                    size=VECTOR_SIZE,
                     distance=models.Distance.COSINE,
-                ),
-            )
-            logger.info(
-                "Created Qdrant collection '%s' (dim=%d, distance=COSINE)",
-                self.collection_name,
-                vector_size,
-            )
-
-    def delete_document(self, doc_id: str) -> int:
-        """Remove all indexed chunks belonging to a single doc_id."""
-        doc_filter = models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="doc_id",
-                    match=models.MatchValue(value=doc_id),
                 )
-            ]
+            },
+            sparse_vectors_config={
+                "bm25": models.SparseVectorParams(
+                    modifier=models.Modifier.IDF,
+                )
+            },
         )
-        before = self.client.count(
-            collection_name=self.collection_name,
-            count_filter=doc_filter,
-            exact=True,
-        ).count
+        # Payload indexes make RBAC & doc_id filtering sub-millisecond in production
+        client.create_payload_index(
+            collection_name=COLLECTION_NAME,
+            field_name="access_role",
+            field_schema=models.PayloadSchemaType.KEYWORD,
+        )
+        client.create_payload_index(
+            collection_name=COLLECTION_NAME,
+            field_name="doc_id",
+            field_schema=models.PayloadSchemaType.KEYWORD,
+        )
 
-        if before > 0:
-            self.client.delete(
-                collection_name=self.collection_name,
-                points_selector=models.FilterSelector(filter=doc_filter),
-                wait=True,
+
+def _build_rbac_filter(
+    allowed_roles: Optional[list[str]] = None,
+    doc_id: Optional[str] = None,
+) -> Optional[models.Filter]:
+    must_conditions: list[models.Condition] = []
+    if allowed_roles is not None:
+        must_conditions.append(
+            models.FieldCondition(
+                key="access_role",
+                match=models.MatchAny(any=allowed_roles),
             )
-        return before
-
-    def upsert_chunks(
-        self,
-        chunks: list[TextChunk],
-        vectors: list[list[float]],
-        *,
-        replace_doc: bool = True,
-    ) -> dict[str, int]:
-        """Store chunk vectors and citation metadata in Qdrant."""
-        if len(chunks) != len(vectors):
-            raise ValueError("chunks and vectors must have the same length.")
-        if not chunks:
-            return {"deleted_previous": 0, "upserted": 0}
-
-        dim = len(vectors[0])
-        self.ensure_collection(dim)
-
-        deleted_previous = 0
-        if replace_doc:
-            unique_doc_ids = {c.doc_id for c in chunks}
-            for doc_id in unique_doc_ids:
-                deleted_previous += self.delete_document(doc_id)
-
-        points = [
-            models.PointStruct(
-                id=chunk.chunk_id,  # deterministic UUID5 from chunker.py
-                vector=vec,
-                payload={
-                    "doc_id": chunk.doc_id,
-                    "filename": chunk.filename,
-                    "page_number": chunk.page_number,
-                    "chunk_index": chunk.chunk_index,
-                    "char_count": chunk.char_count,
-                    "file_type": chunk.metadata.get("file_type", ""),
-                    "access_role": chunk.metadata.get("access_role", "public"),
-                    "text": chunk.text,
-                },
+        )
+    if doc_id:
+        must_conditions.append(
+            models.FieldCondition(
+                key="doc_id",
+                match=models.MatchValue(value=doc_id),
             )
-            for chunk, vec in zip(chunks, vectors)
-        ]
+        )
+    return models.Filter(must=must_conditions) if must_conditions else None
 
-        self.client.upsert(
-            collection_name=self.collection_name,
-            points=points,
+
+def delete_document_chunks(doc_id: str) -> int:
+    client = get_qdrant_client()
+    count_before = client.count(
+        collection_name=COLLECTION_NAME,
+        count_filter=_build_rbac_filter(doc_id=doc_id),
+        exact=True,
+    ).count
+    if count_before > 0:
+        client.delete(
+            collection_name=COLLECTION_NAME,
+            points_selector=models.FilterSelector(
+                filter=_build_rbac_filter(doc_id=doc_id)
+            ),
             wait=True,
         )
-        return {"deleted_previous": deleted_previous, "upserted": len(points)}
+    return count_before
 
-    def search(
-        self,
-        query_vector: list[float],
-        *,
-        top_k: int = 5,
-        doc_id: str | None = None,
-        score_threshold: float | None = None,
-    ) -> list[VectorSearchHit]:
-        """Run cosine similarity search using Qdrant's modern query_points API."""
-        conditions: list[models.Condition] = []
-        if doc_id:
-            conditions.append(
-                models.FieldCondition(
-                    key="doc_id",
-                    match=models.MatchValue(value=doc_id),
-                )
+
+def upsert_document_chunks(
+    doc_id: str,
+    filename: str,
+    chunks: list[dict[str, Any]],
+    embeddings: list[list[float]],
+    access_role: str = "public",
+) -> dict[str, Any]:
+    client = get_qdrant_client()
+    deleted = delete_document_chunks(doc_id)
+
+    t0 = time.perf_counter()
+    points: list[models.PointStruct] = []
+    for chunk, vector in zip(chunks, embeddings):
+        points.append(
+            models.PointStruct(
+                id=chunk["chunk_id"],
+                vector={
+                    "dense": vector,
+                    "bm25": models.Document(text=chunk["text"], model=BM25_MODEL),
+                },
+                payload={
+                    "doc_id": doc_id,
+                    "filename": filename,
+                    "page": chunk.get("page", 1),
+                    "chunk_index": chunk.get("chunk_index", 0),
+                    "text": chunk["text"],
+                    "access_role": access_role,
+                },
             )
-
-        query_filter = models.Filter(must=conditions) if conditions else None
-
-        response = self.client.query_points(
-            collection_name=self.collection_name,
-            query=query_vector,
-            query_filter=query_filter,
-            limit=top_k,
-            score_threshold=score_threshold,
-            with_payload=True,
         )
 
-        hits: list[VectorSearchHit] = []
-        for idx, pt in enumerate(response.points, start=1):
-            payload = pt.payload or {}
-            hits.append(
-                VectorSearchHit(
-                    rank=idx,
-                    score=round(float(pt.score), 4),
-                    chunk_id=str(pt.id),
-                    doc_id=str(payload.get("doc_id", "")),
-                    filename=str(payload.get("filename", "")),
-                    page_number=int(payload.get("page_number", 0)),
-                    chunk_index=int(payload.get("chunk_index", 0)),
-                    text=str(payload.get("text", "")),
-                )
-            )
-        return hits
+    if points:
+        client.upsert(collection_name=COLLECTION_NAME, points=points, wait=True)
+    upsert_ms = round((time.perf_counter() - t0) * 1000, 2)
 
-    def get_stats(self) -> dict[str, Any]:
-        """Summarize total stored chunks and per-document chunk counts."""
-        total_points = self.client.count(
-            collection_name=self.collection_name,
-            exact=True,
-        ).count
+    return {
+        "deleted_previous_chunks": deleted,
+        "upserted_chunks": len(points),
+        "upsert_latency_ms": upsert_ms,
+    }
 
-        docs: dict[str, dict[str, Any]] = {}
-        next_offset = None
 
-        while True:
-            points, next_offset = self.client.scroll(
-                collection_name=self.collection_name,
-                limit=256,
-                offset=next_offset,
-                with_payload=["doc_id", "filename"],
-                with_vectors=False,
-            )
-            for pt in points:
-                payload = pt.payload or {}
-                d_id = str(payload.get("doc_id", "unknown"))
-                if d_id not in docs:
-                    docs[d_id] = {
-                        "doc_id": d_id,
-                        "filename": str(payload.get("filename", "unknown")),
-                        "chunk_count": 0,
-                    }
-                docs[d_id]["chunk_count"] += 1
+def _format_hits(points: list[models.ScoredPoint]) -> list[dict[str, Any]]:
+    hits = []
+    for rank, pt in enumerate(points, start=1):
+        p = pt.payload or {}
+        hits.append(
+            {
+                "rank": rank,
+                "chunk_id": str(pt.id),
+                "doc_id": p.get("doc_id", ""),
+                "filename": p.get("filename", ""),
+                "page": p.get("page", 1),
+                "chunk_index": p.get("chunk_index", 0),
+                "access_role": p.get("access_role", "public"),
+                "score": round(float(pt.score), 6),
+                "text": p.get("text", ""),
+                "matched_by": [],
+            }
+        )
+    return hits
 
-            if next_offset is None:
-                break
 
-        return {
-            "storage_path": self.path,
-            "collection": self.collection_name,
-            "vector_size": self.vector_size,
-            "total_chunks": total_points,
-            "indexed_documents": len(docs),
-            "documents": list(docs.values()),
-        }
+def search_vector(
+    query_embedding: list[float],
+    top_k: int = 5,
+    allowed_roles: Optional[list[str]] = None,
+    doc_id: Optional[str] = None,
+    score_threshold: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    client = get_qdrant_client()
+    res = client.query_points(
+        collection_name=COLLECTION_NAME,
+        query=query_embedding,
+        using="dense",
+        query_filter=_build_rbac_filter(allowed_roles=allowed_roles, doc_id=doc_id),
+        limit=top_k,
+        score_threshold=score_threshold,
+        with_payload=True,
+    )
+    return _format_hits(res.points)
 
-    def get_all_chunks(self) -> list[dict[str, Any]]:
-        """Scroll all chunk payloads (without vectors) to hydrate the in-memory BM25 index."""
-        records: list[dict[str, Any]] = []
-        next_offset = None
 
-        while True:
-            points, next_offset = self.client.scroll(
-                collection_name=self.collection_name,
-                limit=256,
-                offset=next_offset,
-                with_payload=True,
-                with_vectors=False,
-            )
-            for pt in points:
-                payload = pt.payload or {}
-                records.append(
-                    {
-                        "chunk_id": str(pt.id),
-                        "doc_id": str(payload.get("doc_id", "")),
-                        "filename": str(payload.get("filename", "")),
-                        "page_number": int(payload.get("page_number", 0)),
-                        "chunk_index": int(payload.get("chunk_index", 0)),
-                        "access_role": str(payload.get("access_role", "public")),
-                        "text": str(payload.get("text", "")),
-                    }
-                )
+def search_bm25(
+    query_text: str,
+    top_k: int = 5,
+    allowed_roles: Optional[list[str]] = None,
+    doc_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    client = get_qdrant_client()
+    res = client.query_points(
+        collection_name=COLLECTION_NAME,
+        query=models.Document(text=query_text, model=BM25_MODEL),
+        using="bm25",
+        query_filter=_build_rbac_filter(allowed_roles=allowed_roles, doc_id=doc_id),
+        limit=top_k,
+        with_payload=True,
+    )
+    return _format_hits(res.points)
 
-            if next_offset is None:
-                break
 
-        return records
+def search_hybrid(
+    query_text: str,
+    query_embedding: list[float],
+    top_k: int = 5,
+    allowed_roles: Optional[list[str]] = None,
+    doc_id: Optional[str] = None,
+    prefetch_limit: int = 20,
+    score_threshold: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    client = get_qdrant_client()
+    q_filter = _build_rbac_filter(allowed_roles=allowed_roles, doc_id=doc_id)
+
+    res = client.query_points(
+        collection_name=COLLECTION_NAME,
+        prefetch=[
+            models.Prefetch(
+                query=query_embedding,
+                using="dense",
+                filter=q_filter,
+                limit=prefetch_limit,
+                score_threshold=score_threshold,
+            ),
+            models.Prefetch(
+                query=models.Document(text=query_text, model=BM25_MODEL),
+                using="bm25",
+                filter=q_filter,
+                limit=prefetch_limit,
+            ),
+        ],
+        query=models.FusionQuery(fusion=models.Fusion.RRF),
+        limit=top_k,
+        with_payload=True,
+    )
+    return _format_hits(res.points)
+
+
+def set_document_access_role(doc_id: str, new_role: str) -> int:
+    client = get_qdrant_client()
+    doc_filter = _build_rbac_filter(doc_id=doc_id)
+    count = client.count(
+        collection_name=COLLECTION_NAME,
+        count_filter=doc_filter,
+        exact=True,
+    ).count
+    if count > 0:
+        client.set_payload(
+            collection_name=COLLECTION_NAME,
+            payload={"access_role": new_role},
+            points=doc_filter,
+            wait=True,
+        )
+    return count
+
+
+def get_vector_store_stats() -> dict[str, Any]:
+    client = get_qdrant_client()
+    info = client.get_collection(COLLECTION_NAME)
+    docs: dict[str, dict[str, Any]] = {}
+    offset = None
+
+    while True:
+        points, offset = client.scroll(
+            collection_name=COLLECTION_NAME,
+            limit=256,
+            offset=offset,
+            with_payload=["doc_id", "filename", "access_role"],
+            with_vectors=False,
+        )
+        for pt in points:
+            p = pt.payload or {}
+            did = p.get("doc_id", "unknown")
+            if did not in docs:
+                docs[did] = {
+                    "doc_id": did,
+                    "filename": p.get("filename", ""),
+                    "access_role": p.get("access_role", "public"),
+                    "chunk_count": 0,
+                }
+            docs[did]["chunk_count"] += 1
+        if offset is None:
+            break
+
+    return {
+        "qdrant_url": QDRANT_URL,
+        "collection": COLLECTION_NAME,
+        "vector_size": VECTOR_SIZE,
+        "hybrid_mode": "qdrant_native_rrf_bm25",
+        "total_chunks": info.points_count or 0,
+        "indexed_documents": len(docs),
+        "documents": list(docs.values()),
+    }

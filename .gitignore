@@ -3,3 +3,4 @@ uploads/
 timeline.pdf
 ops.db
 qdrant_data/
+model_cache/
